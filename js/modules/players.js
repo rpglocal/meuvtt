@@ -62,6 +62,7 @@ import {
 } from './catalog.js';
 
 import { dropLightItemToScene } from './lighting.js';
+import { dropBagItemToScene } from './items.js';
 import {
   mountGrimoireTab,
   isPinSpellcaster,
@@ -1904,6 +1905,9 @@ export function mountInventoryAndBody({
             '<button type="button" class="mini-btn bag-dec" title="Diminuir">' + getUiIcon('minus', 11) + '</button>' +
             '<span class="bag-qty-pill">' + qty + '</span>' +
             '<button type="button" class="mini-btn bag-inc" title="Aumentar">' + getUiIcon('plus', 11) + '</button>' +
+                        (board && sceneId
+              ? '<button type="button" class="mini-btn bag-drop" title="' + (qty > 1 ? 'Soltar 1 unidade no mapa' : 'Soltar item no mapa') + '">↓</button>'
+              : '') +
             '<button type="button" class="mini-btn bag-del" title="Remover">' + getUiIcon('trash', 11) + '</button>' +
           '</div>';
 
@@ -1983,6 +1987,22 @@ export function mountInventoryAndBody({
           renderInventoryAndBody();
           onPersist();
         };
+                const bagDropBtn = row.querySelector('.bag-drop');
+        if (bagDropBtn) {
+          bagDropBtn.onclick = () => {
+            dropBagItemToScene({
+              pin,
+              sceneId,
+              item: it,
+              board,
+              onDropped: () => {
+                renderInventoryAndBody();
+                onPersist();
+              }
+            });
+          };
+        }
+
         row.querySelector('.bag-del').onclick = () => {
           if (bodyLocLabel) unequipItemFromBody(pin, it.id);
           if (activeBagEquipItemId === it.id) activeBagEquipItemId = null;
