@@ -50,6 +50,7 @@ export function createDefaultScene(name = 'Mapa Principal', parentId = null, par
     },
     lighting: createDefaultLighting(),
     droppedLights: [],
+    spellZones: [],
     pins: [],
     tokens: [], // Reservado para a próxima etapa
     fog: null   // Reservado para a próxima etapa
@@ -104,7 +105,8 @@ export function hydrateProject(data) {
       ...s,
       grid: { cellMeters: 1.5, ...(s.grid || {}) },
       lighting: normalizeSceneLighting(s.lighting),
-      droppedLights: Array.isArray(s.droppedLights) ? s.droppedLights : []
+      droppedLights: Array.isArray(s.droppedLights) ? s.droppedLights : [],
+      spellZones: Array.isArray(s.spellZones) ? s.spellZones : []
     }));
 
     for (const sc of state.scenes) {
@@ -348,6 +350,56 @@ export function removeDroppedLight(sceneId, dropId) {
   if (scene.droppedLights.length !== prev) {
     notify('lightingUpdate');
   }
+}
+
+export function addSpellZone(sceneId, zone) {
+  const scene = getSceneById(sceneId);
+  if (!scene || !zone) return null;
+  if (!Array.isArray(scene.spellZones)) scene.spellZones = [];
+  const entry = {
+    id: zone.id || `sz_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: Date.now(),
+    ...zone
+  };
+  if (!scene.spellZones.some((z) => z.id === entry.id)) {
+    scene.spellZones.push(entry);
+    notify('spellZones');
+  }
+  return entry;
+}
+
+export function removeSpellZone(sceneId, zoneId) {
+  const scene = getSceneById(sceneId);
+  if (!scene || !Array.isArray(scene.spellZones)) return false;
+  const prev = scene.spellZones.length;
+  scene.spellZones = scene.spellZones.filter((z) => z.id !== zoneId);
+  if (scene.spellZones.length !== prev) {
+    notify('spellZones');
+    return true;
+  }
+  return false;
+}
+
+export function removeConcentrationZonesForCaster(sceneId, casterPinId) {
+  if (!casterPinId) return [];
+  const scene = getSceneById(sceneId);
+  if (!scene || !Array.isArray(scene.spellZones)) return [];
+  const removed = scene.spellZones.filter(
+    (z) => z.concentration && z.casterPinId && z.casterPinId === casterPinId
+  );
+  if (!removed.length) return [];
+  scene.spellZones = scene.spellZones.filter(
+    (z) => !(z.concentration && z.casterPinId && z.casterPinId === casterPinId)
+  );
+  notify('spellZones');
+  return removed;
+}
+
+export function clearSpellZones(sceneId) {
+  const scene = getSceneById(sceneId);
+  if (!scene || !Array.isArray(scene.spellZones) || !scene.spellZones.length) return;
+  scene.spellZones = [];
+  notify('spellZones');
 }
 
 export function getSerializableProject() {
