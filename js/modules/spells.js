@@ -15,7 +15,12 @@ import {
   getCombatTarget,
   addCustomSpell,
   removeCustomSpell,
-  isPinHiddenForRole
+  isPinHiddenForRole,
+  addSpellZone,
+  removeSpellZone,
+  removeConcentrationZonesForCaster,
+  clearSpellZones,
+  subscribe
 } from '../core/state.js';
 import { rollMacroToChat, castTargetedSpellToChat, castAreaSpellToChat } from './chat.js';
 import { showToast, showModalConfirm } from './ui.js';
@@ -865,6 +870,163 @@ function distPointToSeg(px, py, x1, y1, x2, y2) {
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
+// Regras oficiais D&D 5e (2014) para magias que criam Terreno Difícil (2× ou 4×)
+export const DIFFICULT_TERRAIN_SPELLS = {
+  'area-escorregadia':           { mult: 2, label: 'Terreno Difícil (Escorregadio)', onlyEnemies: false },
+  'constricao':                  { mult: 2, label: 'Terreno Difícil (Vinhas)',       onlyEnemies: false },
+  'teia':                        { mult: 2, label: 'Terreno Difícil (Teia)',         onlyEnemies: false },
+  'crescer-espinhos':            { mult: 2, label: 'Terreno Difícil (Espinhos)',     onlyEnemies: false, spikeHazard: true },
+  'ampliar-plantas':             { mult: 4, label: 'Matagal Denso (4× mov.)',        onlyEnemies: false },
+  'espirito-guardiao':           { mult: 2, label: 'Aura Espiritual (½ desloc.)',    onlyEnemies: true },
+  'nevasca':                     { mult: 2, label: 'Terreno Difícil (Nevasca)',      onlyEnemies: false },
+  'tempestade-de-gelo':          { mult: 2, label: 'Terreno Difícil (Granizo)',      onlyEnemies: false },
+  'tentaculos-negros-de-evard':  { mult: 2, label: 'Terreno Difícil (Tentáculos)',   onlyEnemies: false },
+  'enxame-de-insetos':           { mult: 2, label: 'Terreno Difícil (Enxame)',       onlyEnemies: false },
+  'barreira-de-laminas':         { mult: 2, label: 'Terreno Difícil (Lâminas)',      onlyEnemies: false },
+  'muralha-de-espinhos':         { mult: 4, label: 'Muralha de Espinhos (4× mov.)',  onlyEnemies: false },
+  'terremoto':                   { mult: 2, label: 'Terreno Difícil (Fissuras)',     onlyEnemies: false }
+};
+
+export function getSpellDifficultTerrainInfo(spell) {
+  if (!spell) return null;
+  if (DIFFICULT_TERRAIN_SPELLS[spell.id]) return DIFFICULT_TERRAIN_SPELLS[spell.id];
+  const sum = normStr(spell.summary || '');
+  if (/terreno dificil|4m\s*(?:de\s*)?mov/.test(sum)) {
+    const isQuad = /4m\s*(?:de\s*)?mov/.test(sum);
+    return {
+      mult: isQuad ? 4 : 2,
+      label: isQuad ? 'Terreno Extremo (4× mov.)' : 'Terreno Difícil (2× mov.)',
+      onlyEnemies: false
+    };
+  }
+  return null;
+}
+
+export function isPersistentAreaSpell(spell) {
+  if (!spell) return false;
+  if (getSpellDifficultTerrainInfo(spell)) return true;
+  const dur = normStr(spell.duration || '');
+  return Boolean(dur && dur !== 'instantanea');
+}
+
+function getZoneVisualKind(spellId, elementKey) {
+  if (spellId === 'teia') return 'web';
+  if (['constricao', 'ampliar-plantas', 'crescer-espinhos', 'muralha-de-espinhos'].includes(spellId)) return 'vines';
+  if (spellId === 'area-escorregadia') return 'grease';
+  if (['nevoa-obscurecente', 'nevoa-fetida', 'nevoa-mortal', 'nuvem-incendiaria'].includes(spellId)) return 'fog';
+  if (['escuridao', 'fome-de-hadar'].includes(spellId)) return 'darkness';
+  if (spellId === 'tentaculos-negros-de-evard') return 'tentacles';
+  if (['barreira-de-laminas', 'nuvem-de-adagas'].includes(spellId)) return 'blades';
+  if (spellId === 'silencio' || spellId === 'zona-da-verdade') return 'ring';
+  return elementKey || 'arcano';
+}
+
+function resolveLiveZoneGeom(scene, zone) {
+  const geom = { ...(zone?.geom || { x: 0, y: 0, angle: 0 }) };
+  if ((zone?.spec?.origin === 'self' || zone?.spec?.origin === 'self-edge') && zone?.casterPinId && scene) {
+    const caster = (scene.pins || []).find((p) => p.id === zone.casterPinId);
+    if (caster) {
+      geom.x = caster.x;
+      geom.y = caster.y;
+    }
+  }
+  return geom;
+}
+
+export function isPointInSpellGeometry(x, y, spec, geom, pxPerMeter, padPx = 0) {
+  if (!spec || !geom) return false;
+  if (spec.shape === 'circle') {
+    const rPx = spec.radius * pxPerMeter;
+    return Math.hypot(x - geom.x, y - geom.y) <= rPx + padPx;
+  }
+  if (spec.shape === 'cone') {
+    const lenPx = spec.length * pxPerMeter;
+    const dx = x - geom.x;
+    const dy = y - geom.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > lenPx + padPx) return false;
+    if (dist <= Math.max(4, padPx * 0.65)) return true;
+    const halfAng = Math.atan(0.5);
+    const diff = Math.abs(normalizeAngleDiff(Math.atan2(dy, dx) - geom.angle));
+    const angPad = padPx > 0 ? Math.asin(Math.min(1, padPx / dist)) : 0;
+    const forwardProj = dx * Math.cos(geom.angle) + dy * Math.sin(geom.angle);
+    return forwardProj >= -padPx * 0.35 && diff <= halfAng + angPad;
+  }
+  if (spec.shape === 'line') {
+    const lenPx = spec.length * pxPerMeter;
+    const halfW = (spec.width * pxPerMeter) / 2;
+    const cos = Math.cos(geom.angle);
+    const sin = Math.sin(geom.angle);
+    let x1, y1, x2, y2;
+    if (spec.origin === 'point') {
+      x1 = geom.x - cos * (lenPx / 2);
+      y1 = geom.y - sin * (lenPx / 2);
+      x2 = geom.x + cos * (lenPx / 2);
+      y2 = geom.y + sin * (lenPx / 2);
+    } else {
+      x1 = geom.x;
+      y1 = geom.y;
+      x2 = geom.x + cos * lenPx;
+      y2 = geom.y + sin * lenPx;
+    }
+    return distPointToSeg(x, y, x1, y1, x2, y2) <= halfW + padPx;
+  }
+  if (spec.shape === 'cube') {
+    const sizePx = spec.size * pxPerMeter;
+    const half = sizePx / 2;
+    const cos = Math.cos(geom.angle);
+    const sin = Math.sin(geom.angle);
+    const cx = spec.origin === 'self-edge' ? geom.x + cos * half : geom.x;
+    const cy = spec.origin === 'self-edge' ? geom.y + sin * half : geom.y;
+    const dx = x - cx;
+    const dy = y - cy;
+    const lx = dx * cos + dy * sin;
+    const ly = -dx * sin + dy * cos;
+    return Math.abs(lx) <= half + padPx && Math.abs(ly) <= half + padPx;
+  }
+  return false;
+}
+
+function isZoneHostileToMover(scene, zone, moverPin) {
+  if (!zone?.difficultOnlyEnemies) return true;
+  if (!moverPin) return true;
+  if (zone.casterPinId && moverPin.id === zone.casterPinId) return false;
+  const caster = zone.casterPinId ? (scene?.pins || []).find((p) => p.id === zone.casterPinId) : null;
+  if (!caster) return true;
+  const casterIsParty = caster.type === 'player' || caster.roleTag === 'player' || caster.roleTag === 'ally' || caster.recruited;
+  const moverIsParty = moverPin.type === 'player' || moverPin.roleTag === 'player' || moverPin.roleTag === 'ally' || moverPin.recruited;
+  return casterIsParty !== moverIsParty;
+}
+
+/**
+ * Consulta o multiplicador de terreno (1×, 2× ou 4×) e perigos (Crescer Espinhos) num ponto (x, y) do mapa.
+ */
+export function getPointTerrainMultiplier(scene, x, y, moverPin = null) {
+  const zones = Array.isArray(scene?.spellZones) ? scene.spellZones : [];
+  if (!zones.length) return { mult: 1, zones: [], spikeHazard: false };
+
+  const { pxPerMeter } = getAoePxPerMeter(scene);
+  let mult = 1;
+  let spikeHazard = false;
+  const hitNames = [];
+
+  for (const z of zones) {
+    const zMult = Number(z.difficultMult) || 1;
+    if (zMult <= 1 && !z.spikeHazard) continue;
+    if (z.secret && state.role !== 'gm') continue;
+    if (!isZoneHostileToMover(scene, z, moverPin)) continue;
+
+    const liveGeom = resolveLiveZoneGeom(scene, z);
+    if (isPointInSpellGeometry(x, y, z.spec, liveGeom, pxPerMeter, 0)) {
+      if (zMult > mult) mult = zMult;
+      if (z.spikeHazard) spikeHazard = true;
+      hitNames.push(z.spellName || 'Terreno Difícil');
+    }
+  }
+
+  return { mult, zones: hitNames, spikeHazard };
+}
+
 export function findTokensInSpellArea(scene, spec, geom, casterPinId = null, role = state.role) {
   if (!scene || !spec || !geom) return [];
   const { cell, pxPerMeter } = getAoePxPerMeter(scene);
@@ -1185,12 +1347,13 @@ export function triggerRemoteSpellAoeFx(fx) {
   if (!fx || !fx.sceneId || !fx.spec || !fx.geom) return;
   activeAoeBlasts.push({
     sceneId: fx.sceneId,
+    spellId: fx.spellId || '',
     spec: fx.spec,
     geom: fx.geom,
     element: SPELL_ELEMENT_THEMES[fx.elementKey] || fx.spec.element || SPELL_ELEMENT_THEMES.arcano,
     spellName: fx.spellName || 'Magia',
     startedAt: performance.now(),
-    duration: 1500
+    duration: 1650
   });
   if (boundSpellsBoard) boundSpellsBoard.requestRender();
 }
@@ -1415,9 +1578,199 @@ export function handleSpellAoePointerUp(e, worldPos, board) {
   return true;
 }
 
+function ensureSpellZonesHudStyles() {
+  if (document.getElementById('vtt-spell-zones-hud-css')) return;
+  const st = document.createElement('style');
+  st.id = 'vtt-spell-zones-hud-css';
+  st.textContent = `
+    .spell-zones-hud {
+      position: fixed;
+      top: 48px;
+      right: 12px;
+      z-index: 24;
+      width: 224px;
+      max-width: calc(100vw - 24px);
+      border-radius: 12px;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .spell-zones-hud-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-strong);
+      cursor: pointer;
+      user-select: none;
+    }
+    .spell-zones-hud-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 190px;
+      overflow-y: auto;
+    }
+    .spell-zones-hud.is-collapsed .spell-zones-hud-list {
+      display: none;
+    }
+    .spell-zone-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.34);
+      border: 1px solid var(--border-subtle);
+      font-size: 11px;
+    }
+    .spell-zone-row-info {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      flex: 1;
+      gap: 1px;
+    }
+    .spell-zone-row-title {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--text-strong);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .spell-zone-row-meta {
+      font-size: 9.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .spell-zone-dt-tag {
+      font-size: 9px;
+      font-weight: 800;
+      padding: 1px 4px;
+      border-radius: 5px;
+      background: rgba(245, 158, 11, 0.22);
+      color: #fbbf24;
+      flex-shrink: 0;
+    }
+  `;
+  document.head.appendChild(st);
+}
+
+let zonesHudCollapsed = false;
+
+export function renderSpellZonesHud() {
+  ensureSpellZonesHudStyles();
+  const scene = getActiveScene();
+  const isGM = state.role === 'gm';
+  const zones = (Array.isArray(scene?.spellZones) ? scene.spellZones : []).filter(
+    (z) => isGM || !z.secret
+  );
+
+  let hud = document.getElementById('spell-zones-hud');
+  if (!zones.length) {
+    if (hud) hud.classList.add('hidden');
+    return;
+  }
+
+  if (!hud) {
+    hud = document.createElement('div');
+    hud.id = 'spell-zones-hud';
+    hud.className = 'spell-zones-hud glass';
+    hud.addEventListener('pointerdown', (e) => e.stopPropagation());
+    document.body.appendChild(hud);
+  }
+
+  hud.classList.remove('hidden');
+  hud.classList.toggle('is-collapsed', zonesHudCollapsed);
+  hud.innerHTML =
+    '<div class="spell-zones-hud-head" id="sz-hud-toggle">' +
+      '<span>✦ Áreas Ativas (' + zones.length + ')</span>' +
+      '<div style="display:flex;align-items:center;gap:4px;">' +
+        (isGM && zones.length > 1
+          ? '<button type="button" class="mini-btn" id="sz-hud-clear-all" title="Dissipar todas as áreas">' + getUiIcon('trash', 10) + '</button>'
+          : '') +
+        '<span>' + (zonesHudCollapsed ? '▸' : '▾') + '</span>' +
+      '</div>' +
+    '</div>' +
+    '<div class="spell-zones-hud-list" id="sz-hud-list"></div>';
+
+  hud.querySelector('#sz-hud-toggle').onclick = (e) => {
+    if (e.target.closest('button')) return;
+    zonesHudCollapsed = !zonesHudCollapsed;
+    renderSpellZonesHud();
+  };
+
+  const clearBtn = hud.querySelector('#sz-hud-clear-all');
+  if (clearBtn) {
+    clearBtn.onclick = (e) => {
+      e.stopPropagation();
+      clearSpellZones(scene.id);
+      boundSpellsBoard?.requestRender();
+      showToast('Todas as áreas mágicas do mapa foram dissipadas.');
+    };
+  }
+
+  const listEl = hud.querySelector('#sz-hud-list');
+  zones.forEach((z) => {
+    const elem = SPELL_ELEMENT_THEMES[z.elementKey] || SPELL_ELEMENT_THEMES.arcano;
+    const canDismiss = isGM || (state.activePlayerPinId && z.casterPinId === state.activePlayerPinId);
+    const dtMult = Number(z.difficultMult) || 1;
+    const row = document.createElement('div');
+    row.className = 'spell-zone-row';
+    row.style.borderLeft = '3px solid ' + elem.color;
+    row.innerHTML =
+      '<div class="spell-zone-row-info">' +
+        '<div class="spell-zone-row-title">' +
+          '<span>' + elem.icon + '</span>' +
+          '<span class="sz-name"></span>' +
+          (dtMult > 1 ? '<span class="spell-zone-dt-tag">' + dtMult + '×</span>' : '') +
+        '</div>' +
+        '<span class="spell-zone-row-meta"></span>' +
+      '</div>' +
+      (canDismiss
+        ? '<button type="button" class="mini-btn sz-del-btn" title="Dissipar área">' + getUiIcon('close', 10) + '</button>'
+        : '');
+
+    row.querySelector('.sz-name').textContent = z.spellName || 'Área Mágica';
+    const metaBits = [
+      z.casterName || '',
+      z.concentration ? 'Conc.' : '',
+      z.duration && z.duration !== 'Instantânea' ? z.duration : ''
+    ].filter(Boolean);
+    row.querySelector('.spell-zone-row-meta').textContent = metaBits.join(' • ') || (z.spec?.shapeLabel || 'Persistente');
+
+    const delBtn = row.querySelector('.sz-del-btn');
+    if (delBtn) {
+      delBtn.onclick = () => {
+        removeSpellZone(scene.id, z.id);
+        window.dispatchEvent(
+          new CustomEvent('vtt:spell-zone-sync', {
+            detail: { action: 'remove', sceneId: scene.id, zoneId: z.id }
+          })
+        );
+        boundSpellsBoard?.requestRender();
+        showToast('"' + (z.spellName || 'Área') + '" dissipada.');
+      };
+    }
+
+    listEl.appendChild(row);
+  });
+}
+
 export function hasActiveSpellAoeVisuals(scene) {
   if (activeAoeAim && (!scene || activeAoeAim.sceneId === scene.id)) return true;
-  return activeAoeBlasts.some((b) => !scene || b.sceneId === scene.id);
+  if (activeAoeBlasts.some((b) => !scene || b.sceneId === scene.id)) return true;
+  if (scene && Array.isArray(scene.spellZones) && scene.spellZones.length > 0) return true;
+  return false;
 }
 
 function traceSpellAreaPath(ctx, spec, geom, pxPerMeter) {
@@ -1458,11 +1811,387 @@ function traceSpellAreaPath(ctx, spec, geom, pxPerMeter) {
   }
 }
 
+function getAreaVisualCenterAndSpan(spec, geom, pxPerMeter) {
+  if (spec.shape === 'circle') {
+    const r = spec.radius * pxPerMeter;
+    return { cx: geom.x, cy: geom.y, span: r };
+  }
+  if (spec.shape === 'cone') {
+    const len = spec.length * pxPerMeter;
+    return {
+      cx: geom.x + Math.cos(geom.angle) * (len * 0.55),
+      cy: geom.y + Math.sin(geom.angle) * (len * 0.55),
+      span: len * 0.65
+    };
+  }
+  if (spec.shape === 'line') {
+    const len = spec.length * pxPerMeter;
+    const offset = spec.origin === 'point' ? 0 : len / 2;
+    return {
+      cx: geom.x + Math.cos(geom.angle) * offset,
+      cy: geom.y + Math.sin(geom.angle) * offset,
+      span: len / 2
+    };
+  }
+  const size = (spec.size || 4.5) * pxPerMeter;
+  const offset = spec.origin === 'self-edge' ? size / 2 : 0;
+  return {
+    cx: geom.x + Math.cos(geom.angle) * offset,
+    cy: geom.y + Math.sin(geom.angle) * offset,
+    span: size * 0.72
+  };
+}
+
+function hashSeed(n) {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+/**
+ * Desenha o interior temático recortado na geometria exata da magia (Fogo, Gelo, Raio, Teia, Vinhas, Névoa, etc.).
+ */
+function drawElementalZoneInterior(ctx, { spec, geom, elem, visualKind, pxPerMeter, invZ, t, intensity = 1, burstProg = null }) {
+  const { cx, cy, span } = getAreaVisualCenterAndSpan(spec, geom, pxPerMeter);
+  const safeSpan = Math.max(24, span);
+
+  ctx.save();
+  traceSpellAreaPath(ctx, spec, geom, pxPerMeter);
+  ctx.clip();
+
+  // Gradiente base suave de fundo
+  const grad = ctx.createRadialGradient(cx, cy, safeSpan * 0.08, cx, cy, safeSpan * 1.1);
+  if (visualKind === 'darkness') {
+    grad.addColorStop(0, 'rgba(6, 7, 16, 0.88)');
+    grad.addColorStop(0.75, 'rgba(18, 12, 34, 0.78)');
+    grad.addColorStop(1, 'rgba(46, 16, 101, 0.52)');
+  } else if (visualKind === 'fog') {
+    grad.addColorStop(0, elem.key === 'veneno' ? 'rgba(34, 197, 94, 0.34)' : elem.key === 'fogo' ? 'rgba(234, 88, 12, 0.34)' : 'rgba(203, 213, 225, 0.38)');
+    grad.addColorStop(1, elem.key === 'veneno' ? 'rgba(21, 128, 61, 0.16)' : 'rgba(148, 163, 184, 0.18)');
+  } else if (visualKind === 'grease') {
+    grad.addColorStop(0, 'rgba(30, 41, 59, 0.56)');
+    grad.addColorStop(0.7, 'rgba(51, 65, 85, 0.42)');
+    grad.addColorStop(1, 'rgba(15, 23, 42, 0.28)');
+  } else {
+    grad.addColorStop(0, elem.fill);
+    grad.addColorStop(0.75, elem.fill);
+    grad.addColorStop(1, 'rgba(15, 23, 42, 0.06)');
+  }
+  ctx.fillStyle = grad;
+  ctx.globalAlpha = intensity;
+  ctx.fillRect(cx - safeSpan * 1.6, cy - safeSpan * 1.6, safeSpan * 3.2, safeSpan * 3.2);
+
+  // Textura e partículas por tema visual
+  if (visualKind === 'web') {
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.62)';
+    ctx.lineWidth = Math.max(0.9, 1.2 * invZ);
+    const spokes = 10;
+    for (let i = 0; i < spokes; i++) {
+      const ang = (i / spokes) * Math.PI * 2 + 0.18;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(ang) * safeSpan * 1.2, cy + Math.sin(ang) * safeSpan * 1.2);
+      ctx.stroke();
+    }
+    const rings = 5;
+    for (let rIdx = 1; rIdx <= rings; rIdx++) {
+      const rr = (rIdx / rings) * safeSpan * 0.96;
+      ctx.beginPath();
+      for (let i = 0; i <= spokes; i++) {
+        const ang = (i / spokes) * Math.PI * 2 + 0.18;
+        const wobble = 1 + 0.04 * Math.sin(t * 1.5 + i + rIdx);
+        const px = cx + Math.cos(ang) * rr * wobble;
+        const py = cy + Math.sin(ang) * rr * wobble;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+  } else if (visualKind === 'vines') {
+    ctx.strokeStyle = 'rgba(34, 197, 94, 0.68)';
+    ctx.lineWidth = Math.max(1.3, 1.8 * invZ);
+    const count = 10;
+    for (let i = 0; i < count; i++) {
+      const a0 = hashSeed(i + 3) * Math.PI * 2;
+      const r0 = safeSpan * (0.15 + hashSeed(i + 19) * 0.75);
+      const sx = cx + Math.cos(a0) * r0;
+      const sy = cy + Math.sin(a0) * r0;
+      const a1 = a0 + (hashSeed(i + 41) - 0.5) * 2.2;
+      const ex = cx + Math.cos(a1) * safeSpan * 0.9;
+      const ey = cy + Math.sin(a1) * safeSpan * 0.9;
+      const mx = (sx + ex) / 2 + Math.sin(t * 1.6 + i) * (8 * invZ);
+      const my = (sy + ey) / 2 + Math.cos(t * 1.4 + i) * (8 * invZ);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(mx, my, ex, ey);
+      ctx.stroke();
+
+      // Espinhos triangulares
+      ctx.fillStyle = 'rgba(134, 239, 172, 0.8)';
+      ctx.beginPath();
+      ctx.arc(mx, my, Math.max(1.8, 2.5 * invZ), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (visualKind === 'grease') {
+    for (let i = 0; i < 7; i++) {
+      const ang = hashSeed(i + 7) * Math.PI * 2;
+      const dist = hashSeed(i + 23) * safeSpan * 0.65;
+      const px = cx + Math.cos(ang) * dist;
+      const py = cy + Math.sin(ang) * dist;
+      const rx = safeSpan * (0.16 + hashSeed(i + 31) * 0.14);
+      const ry = rx * 0.62;
+      ctx.beginPath();
+      ctx.ellipse(px, py, rx, ry, ang, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(148, 163, 184, 0.22)' : 'rgba(15, 23, 42, 0.36)';
+      ctx.fill();
+    }
+  } else if (visualKind === 'fog' || visualKind === 'darkness') {
+    const puffs = 11;
+    for (let i = 0; i < puffs; i++) {
+      const baseA = (i / puffs) * Math.PI * 2 + t * (0.14 + (i % 3) * 0.05) * (i % 2 === 0 ? 1 : -1);
+      const dist = safeSpan * (0.2 + hashSeed(i + 11) * 0.58);
+      const px = cx + Math.cos(baseA) * dist;
+      const py = cy + Math.sin(baseA) * dist;
+      const pr = safeSpan * (0.24 + hashSeed(i + 53) * 0.2);
+      const pg = ctx.createRadialGradient(px, py, pr * 0.1, px, py, pr);
+      if (visualKind === 'darkness') {
+        pg.addColorStop(0, 'rgba(3, 4, 10, 0.78)');
+        pg.addColorStop(1, 'rgba(3, 4, 10, 0)');
+      } else if (elem.key === 'veneno') {
+        pg.addColorStop(0, 'rgba(74, 222, 128, 0.35)');
+        pg.addColorStop(1, 'rgba(34, 197, 94, 0)');
+      } else if (elem.key === 'fogo') {
+        pg.addColorStop(0, 'rgba(251, 146, 60, 0.36)');
+        pg.addColorStop(1, 'rgba(234, 88, 12, 0)');
+      } else {
+        pg.addColorStop(0, 'rgba(226, 232, 240, 0.36)');
+        pg.addColorStop(1, 'rgba(148, 163, 184, 0)');
+      }
+      ctx.fillStyle = pg;
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (visualKind === 'fogo') {
+    // Brasas e núcleo incandescente
+    const embers = burstProg !== null ? 24 : 14;
+    for (let i = 0; i < embers; i++) {
+      const phase = (t * 0.85 + hashSeed(i + 5)) % 1;
+      const ang = hashSeed(i + 17) * Math.PI * 2 + Math.sin(t * 2 + i) * 0.25;
+      const dist = (burstProg !== null ? burstProg * 1.05 : phase) * safeSpan * 0.95;
+      const px = cx + Math.cos(ang) * dist;
+      const py = cy + Math.sin(ang) * dist - phase * (10 * invZ);
+      const r = Math.max(1.8, (3.8 - phase * 2.2) * invZ);
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(254, 240, 138, 0.92)' : 'rgba(251, 146, 60, 0.86)';
+      ctx.fill();
+    }
+  } else if (visualKind === 'frio') {
+    // Cristais hexagonais de gelo
+    const shards = 12;
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.85)';
+    ctx.lineWidth = Math.max(0.9, 1.2 * invZ);
+    for (let i = 0; i < shards; i++) {
+      const ang = hashSeed(i + 9) * Math.PI * 2 + t * 0.12;
+      const dist = safeSpan * (0.18 + hashSeed(i + 29) * 0.72);
+      const px = cx + Math.cos(ang) * dist;
+      const py = cy + Math.sin(ang) * dist;
+      const sz = Math.max(3.5, 5.5 * invZ);
+      for (let k = 0; k < 3; k++) {
+        const ka = (k * Math.PI) / 3 + t * 0.4 + i;
+        ctx.beginPath();
+        ctx.moveTo(px - Math.cos(ka) * sz, py - Math.sin(ka) * sz);
+        ctx.lineTo(px + Math.cos(ka) * sz, py + Math.sin(ka) * sz);
+        ctx.stroke();
+      }
+    }
+  } else if (visualKind === 'eletrico') {
+    // Arcos elétricos em zigue-zague
+    const step = Math.floor(t * 14);
+    const bolts = 4;
+    for (let b = 0; b < bolts; b++) {
+      const a1 = hashSeed(step * 7 + b * 13) * Math.PI * 2;
+      const a2 = a1 + Math.PI * (0.7 + hashSeed(step * 3 + b) * 0.6);
+      const x1 = cx + Math.cos(a1) * safeSpan * 0.85;
+      const y1 = cy + Math.sin(a1) * safeSpan * 0.85;
+      const x2 = cx + Math.cos(a2) * safeSpan * 0.85;
+      const y2 = cy + Math.sin(a2) * safeSpan * 0.85;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      const segs = 5;
+      for (let s = 1; s < segs; s++) {
+        const frac = s / segs;
+        const jx = (hashSeed(step * 19 + b * 31 + s) - 0.5) * safeSpan * 0.34;
+        const jy = (hashSeed(step * 23 + b * 37 + s) - 0.5) * safeSpan * 0.34;
+        ctx.lineTo(x1 + (x2 - x1) * frac + jx, y1 + (y2 - y1) * frac + jy);
+      }
+      ctx.lineTo(x2, y2);
+      ctx.strokeStyle = 'rgba(254, 249, 195, 0.92)';
+      ctx.lineWidth = Math.max(1.2, 1.8 * invZ);
+      ctx.shadowColor = '#38bdf8';
+      ctx.shadowBlur = 10 * invZ;
+      ctx.stroke();
+    }
+  } else if (visualKind === 'acido' || visualKind === 'veneno') {
+    // Bolhas borbulhando
+    for (let i = 0; i < 12; i++) {
+      const phase = (t * 0.7 + hashSeed(i + 15)) % 1;
+      const ang = hashSeed(i + 47) * Math.PI * 2;
+      const dist = safeSpan * (0.12 + hashSeed(i + 61) * 0.75);
+      const px = cx + Math.cos(ang) * dist;
+      const py = cy + Math.sin(ang) * dist;
+      const r = Math.max(2, (2 + phase * 6.5) * invZ);
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.strokeStyle = elem.glow;
+      ctx.globalAlpha = intensity * (1 - phase);
+      ctx.lineWidth = Math.max(1, 1.4 * invZ);
+      ctx.stroke();
+    }
+  } else if (visualKind === 'radiante') {
+    // Raios solares girando
+    const rays = 8;
+    ctx.strokeStyle = 'rgba(254, 249, 195, 0.42)';
+    ctx.lineWidth = Math.max(2, 4 * invZ);
+    for (let i = 0; i < rays; i++) {
+      const ang = (i / rays) * Math.PI * 2 + t * 0.35;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(ang) * safeSpan * 1.15, cy + Math.sin(ang) * safeSpan * 1.15);
+      ctx.stroke();
+    }
+  } else if (visualKind === 'trovejante' || visualKind === 'psiquico' || visualKind === 'ring') {
+    // Ondas concêntricas pulsando
+    for (let k = 0; k < 3; k++) {
+      const p = (t * 0.7 + k / 3) % 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(4, p * safeSpan), 0, Math.PI * 2);
+      ctx.strokeStyle = elem.glow;
+      ctx.globalAlpha = intensity * (1 - p) * 0.75;
+      ctx.lineWidth = Math.max(1.2, 2 * invZ);
+      ctx.stroke();
+    }
+  } else if (visualKind === 'cura') {
+    // Sinais + subindo suavemente
+    ctx.strokeStyle = 'rgba(167, 243, 208, 0.88)';
+    ctx.lineWidth = Math.max(1.2, 1.8 * invZ);
+    for (let i = 0; i < 10; i++) {
+      const phase = (t * 0.55 + hashSeed(i + 21)) % 1;
+      const ang = hashSeed(i + 71) * Math.PI * 2;
+      const dist = safeSpan * (0.15 + hashSeed(i + 83) * 0.72);
+      const px = cx + Math.cos(ang) * dist;
+      const py = cy + Math.sin(ang) * dist - phase * (12 * invZ);
+      const s = Math.max(3, 4.5 * invZ);
+      ctx.globalAlpha = intensity * (1 - phase);
+      ctx.beginPath();
+      ctx.moveTo(px - s, py);
+      ctx.lineTo(px + s, py);
+      ctx.moveTo(px, py - s);
+      ctx.lineTo(px, py + s);
+      ctx.stroke();
+    }
+  } else if (visualKind === 'blades' || visualKind === 'tentacles') {
+    const count = 10;
+    ctx.strokeStyle = visualKind === 'blades' ? 'rgba(226, 232, 240, 0.82)' : 'rgba(192, 132, 252, 0.75)';
+    ctx.lineWidth = Math.max(1.3, 2 * invZ);
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + t * (visualKind === 'blades' ? 3.2 : 0.9);
+      const d = safeSpan * (0.25 + (i % 3) * 0.22);
+      const px = cx + Math.cos(a) * d;
+      const py = cy + Math.sin(a) * d;
+      const len = Math.max(6, 10 * invZ);
+      ctx.beginPath();
+      ctx.moveTo(px - Math.cos(a) * len, py - Math.sin(a) * len);
+      ctx.lineTo(px + Math.cos(a) * len, py + Math.sin(a) * len);
+      ctx.stroke();
+    }
+  } else {
+    // Necrótico / Energia / Arcano: círculo rúnico giratório + partículas
+    ctx.strokeStyle = elem.glow;
+    ctx.globalAlpha = intensity * 0.45;
+    ctx.lineWidth = Math.max(1, 1.4 * invZ);
+    ctx.setLineDash([6 * invZ, 6 * invZ]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, safeSpan * 0.72, t * 0.35, t * 0.35 + Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    for (let i = 0; i < 10; i++) {
+      const phase = (t * 0.6 + hashSeed(i + 13)) % 1;
+      const ang = hashSeed(i + 37) * Math.PI * 2 + t * 0.2;
+      const dist = safeSpan * (0.2 + hashSeed(i + 67) * 0.7);
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(ang) * dist, cy + Math.sin(ang) * dist, Math.max(1.6, 2.8 * invZ), 0, Math.PI * 2);
+      ctx.fillStyle = elem.glow;
+      ctx.globalAlpha = intensity * (1 - phase);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
 export function drawSpellAreaOverlay(ctx, board, scene, nowMs = performance.now()) {
   if (!ctx || !scene || !board) return;
   const { cell, pxPerMeter } = getAoePxPerMeter(scene);
   const invZ = 1 / Math.max(0.25, board.camera?.zoom || 1);
   const t = nowMs / 1000;
+
+  // 0. Zonas Persistentes ativas no mapa (Teia, Névoa, Muralha, Espírito Guardião, etc.)
+  const zones = Array.isArray(scene.spellZones) ? scene.spellZones : [];
+  for (const z of zones) {
+    if (z.secret && state.role !== 'gm') continue;
+    if (!z.spec || !z.geom) continue;
+    const liveGeom = resolveLiveZoneGeom(scene, z);
+    const elem = SPELL_ELEMENT_THEMES[z.elementKey] || SPELL_ELEMENT_THEMES.arcano;
+    const visualKind = z.visualKind || getZoneVisualKind(z.spellId, elem.key);
+
+    drawElementalZoneInterior(ctx, {
+      spec: z.spec,
+      geom: liveGeom,
+      elem,
+      visualKind,
+      pxPerMeter,
+      invZ,
+      t,
+      intensity: 0.92
+    });
+
+    ctx.save();
+    traceSpellAreaPath(ctx, z.spec, liveGeom, pxPerMeter);
+    ctx.strokeStyle = elem.color;
+    ctx.globalAlpha = 0.78;
+    ctx.lineWidth = Math.max(1.4, 2 * invZ);
+    ctx.setLineDash([7 * invZ, 5 * invZ]);
+    ctx.lineDashOffset = -t * 14 * invZ;
+    ctx.stroke();
+    ctx.restore();
+
+    // Etiqueta discreta no centro da zona (nome + selo 2×/4× se for Terreno Difícil)
+    const { cx, cy } = getAreaVisualCenterAndSpan(z.spec, liveGeom, pxPerMeter);
+    const labelTxt = (z.spellName || 'Área') + (z.difficultMult > 1 ? ' (' + z.difficultMult + '×)' : '');
+    const fs = Math.max(8.5, 10.5 * invZ);
+    ctx.save();
+    ctx.font = '700 ' + fs + 'px Inter, system-ui, sans-serif';
+    const tw = ctx.measureText(labelTxt).width + 12 * invZ;
+    const th = fs + 6 * invZ;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(cx - tw / 2, cy - th / 2, tw, th, th / 2);
+    } else {
+      ctx.rect(cx - tw / 2, cy - th / 2, tw, th);
+    }
+    ctx.fillStyle = 'rgba(11, 15, 24, 0.82)';
+    ctx.fill();
+    ctx.strokeStyle = elem.color;
+    ctx.lineWidth = Math.max(0.9, 1.1 * invZ);
+    ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(labelTxt, cx, cy + 0.5 * invZ);
+    ctx.restore();
+  }
 
   // 1. Explosões / Pulsos de magias recém-lançadas
   for (let i = activeAoeBlasts.length - 1; i >= 0; i--) {
@@ -1477,24 +2206,35 @@ export function drawSpellAreaOverlay(ctx, board, scene, nowMs = performance.now(
     const prog = elapsed / b.duration;
     const fade = 1 - prog;
     const elem = b.element || SPELL_ELEMENT_THEMES.arcano;
+    const visualKind = getZoneVisualKind(b.spellId, elem.key);
+
+    drawElementalZoneInterior(ctx, {
+      spec: b.spec,
+      geom: b.geom,
+      elem,
+      visualKind,
+      pxPerMeter,
+      invZ,
+      t,
+      intensity: Math.min(1, fade * 1.3),
+      burstProg: prog
+    });
 
     ctx.save();
-    ctx.globalAlpha = Math.min(1, fade * 1.25);
+    ctx.globalAlpha = Math.min(1, fade * 1.35);
     traceSpellAreaPath(ctx, b.spec, b.geom, pxPerMeter);
-    ctx.fillStyle = elem.fill;
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, (4.5 - prog * 2.5) * invZ);
+    ctx.lineWidth = Math.max(2, (5.2 - prog * 3) * invZ);
     ctx.strokeStyle = elem.color;
     ctx.shadowColor = elem.glow;
-    ctx.shadowBlur = 18 * invZ;
+    ctx.shadowBlur = 22 * invZ;
     ctx.stroke();
 
     if (b.spec.shape === 'circle') {
-      const r = b.spec.radius * pxPerMeter * (0.35 + prog * 0.72);
+      const r1 = b.spec.radius * pxPerMeter * (0.25 + prog * 0.85);
       ctx.beginPath();
-      ctx.arc(b.geom.x, b.geom.y, r, 0, Math.PI * 2);
+      ctx.arc(b.geom.x, b.geom.y, r1, 0, Math.PI * 2);
       ctx.strokeStyle = elem.glow;
-      ctx.lineWidth = Math.max(1.4, 2.6 * invZ);
+      ctx.lineWidth = Math.max(1.5, 3 * invZ);
       ctx.stroke();
     }
     ctx.restore();
@@ -1506,11 +2246,11 @@ export function drawSpellAreaOverlay(ctx, board, scene, nowMs = performance.now(
   const spec = activeAoeAim.spec;
   const geom = activeAoeAim.geom;
   const elem = spec.element || SPELL_ELEMENT_THEMES.arcano;
+  const visualKind = getZoneVisualKind(activeAoeAim.spell?.id, elem.key);
   const caster = activeAoeAim.pin?.id
     ? (scene.pins || []).find((p) => p.id === activeAoeAim.pin.id) || activeAoeAim.pin
     : null;
 
-  // Atualiza origem presa ao conjurador se o token se moveu
   if (caster && (spec.origin === 'self' || spec.origin === 'self-edge')) {
     geom.x = caster.x;
     geom.y = caster.y;
@@ -1524,27 +2264,33 @@ export function drawSpellAreaOverlay(ctx, board, scene, nowMs = performance.now(
     ctx.arc(caster.x, caster.y, rangePx, 0, Math.PI * 2);
     ctx.setLineDash([8 * invZ, 6 * invZ]);
     ctx.strokeStyle = elem.color;
-    ctx.globalAlpha = 0.32;
+    ctx.globalAlpha = 0.34;
     ctx.lineWidth = Math.max(1.1, 1.5 * invZ);
     ctx.stroke();
     ctx.restore();
   }
 
-  // 2B. Molde colorido da área da magia
-  const pulse = 0.88 + 0.12 * Math.sin(t * 5.2);
+  // 2B. Prévia temática da área
+  drawElementalZoneInterior(ctx, {
+    spec,
+    geom,
+    elem,
+    visualKind,
+    pxPerMeter,
+    invZ,
+    t,
+    intensity: 0.9
+  });
+
   ctx.save();
   traceSpellAreaPath(ctx, spec, geom, pxPerMeter);
-  ctx.fillStyle = elem.fill;
-  ctx.globalAlpha = pulse;
-  ctx.fill();
-
-  ctx.globalAlpha = 0.95;
+  ctx.globalAlpha = 0.96;
   ctx.strokeStyle = elem.color;
-  ctx.lineWidth = Math.max(1.8, 2.4 * invZ);
+  ctx.lineWidth = Math.max(1.8, 2.5 * invZ);
   ctx.setLineDash([8 * invZ, 5 * invZ]);
   ctx.lineDashOffset = -t * 28 * invZ;
   ctx.shadowColor = elem.glow;
-  ctx.shadowBlur = 12 * invZ;
+  ctx.shadowBlur = 14 * invZ;
   ctx.stroke();
   ctx.restore();
 
@@ -1698,6 +2444,50 @@ export function castSpellFromData(spell, {
     };
 
     triggerRemoteSpellAoeFx(fxPayload);
+
+    // Se a magia tem duração ou cria Terreno Difícil, fixa a Zona Persistente no mapa
+    if (isPersistentAreaSpell(spell) && fxPayload.sceneId) {
+      const dtInfo = getSpellDifficultTerrainInfo(spell);
+      const isConc = Boolean(spell.concentration);
+      if (isConc && pin?.id) {
+        const dropped = removeConcentrationZonesForCaster(fxPayload.sceneId, pin.id);
+        if (dropped.length > 0) {
+          showToast('Concentração encerrada em: ' + dropped.map((d) => d.spellName).join(', '));
+        }
+      }
+      const zoneEntry = addSpellZone(fxPayload.sceneId, {
+        id: 'sz_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        spellId: spell.id,
+        spellName: spellTitle,
+        casterPinId: pin?.id || null,
+        casterName: speaker,
+        elementKey: elem.key,
+        visualKind: getZoneVisualKind(spell.id, elem.key),
+        duration: spell.duration || '',
+        concentration: isConc,
+        difficultMult: dtInfo ? dtInfo.mult : 1,
+        difficultLabel: dtInfo ? dtInfo.label : '',
+        difficultOnlyEnemies: Boolean(dtInfo?.onlyEnemies),
+        spikeHazard: Boolean(dtInfo?.spikeHazard),
+        secret: Boolean(secret && state.role === 'gm'),
+        spec: fxPayload.spec,
+        geom: fxPayload.geom
+      });
+      if (zoneEntry) {
+        window.dispatchEvent(
+          new CustomEvent('vtt:spell-zone-sync', {
+            detail: {
+              action: 'add',
+              sceneId: fxPayload.sceneId,
+              zone: zoneEntry,
+              replaceConcentrationFor: isConc ? (pin?.id || null) : null
+            }
+          })
+        );
+      }
+      renderSpellZonesHud();
+      liveBoard?.requestRender();
+    }
 
     const aoeTargets = Array.isArray(aoeData.targets) ? aoeData.targets : [];
     const isHeal = spell.action === 'heal';
@@ -1936,12 +2726,19 @@ function addSpellToPinGrimoire(pin, sceneId, spellId) {
 // ========================================================
 export function bindSpellsSidebar(board) {
   boundSpellsBoard = board;
-  if (!window.__vttSpellAoeNetBound) {
+    if (!window.__vttSpellAoeNetBound) {
     window.__vttSpellAoeNetBound = true;
     window.addEventListener('vtt:remote-spell-aoe-fx', (ev) => {
       triggerRemoteSpellAoeFx(ev.detail);
     });
+    window.addEventListener('vtt:remote-sync', () => renderSpellZonesHud());
+    subscribe((_st, reason) => {
+      if (reason === 'spellZones' || reason === 'activeScene' || reason === 'hydrate' || reason === 'role') {
+        renderSpellZonesHud();
+      }
+    });
   }
+  renderSpellZonesHud();
   const sec = document.getElementById('sidebar-spells-section');
   if (!sec) return;
 
