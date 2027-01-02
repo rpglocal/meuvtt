@@ -18,6 +18,7 @@ import {
 import { compressImage, formatBytes } from '../core/media.js';
 import { saveMediaRecord, getMediaRecord } from '../core/storage.js';
 import { showToast, showModalConfirm } from './ui.js';
+import { openSavePinToCatalogModal } from './pinCatalog.js';
 import { attachColorPicker } from './colorpicker.js';
 import {
   drawPinIconMedallion,
@@ -476,8 +477,11 @@ export async function openItemPinViewer({ pin, sceneId, board }) {
         '</div>' +
 
         '<div class="modal-actions modal-actions-spread">' +
-          '<div class="modal-actions-group">' +
-            (isGM ? '<button type="button" class="btn btn-secondary btn-sm" id="item-v-edit">Editar</button>' : '') +
+        '<div class="modal-actions-group">' +
+            (isGM
+              ? '<button type="button" class="btn btn-secondary btn-sm" id="item-v-edit">Editar</button>' +
+                '<button type="button" class="btn btn-secondary btn-sm" id="item-v-save-cat" title="Salvar este Pin Itens no Catálogo de Pins">★ Catálogo</button>'
+              : '') +
           '</div>' +
           '<div class="modal-actions-group">' +
             '<button type="button" class="btn btn-secondary btn-sm" id="pl-hub-close">Fechar</button>' +
@@ -510,6 +514,13 @@ export async function openItemPinViewer({ pin, sceneId, board }) {
       editBtn.onclick = () => {
         close();
         openItemPinEditor({ mode: 'edit', sceneId, pin: live, board });
+      };
+    }
+
+    const saveCatBtn = root.querySelector('#item-v-save-cat');
+    if (saveCatBtn) {
+      saveCatBtn.onclick = () => {
+        openSavePinToCatalogModal({ pin: live, board });
       };
     }
 
