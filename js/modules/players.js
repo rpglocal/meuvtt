@@ -71,7 +71,8 @@ import {
 } from './spells.js';
 import {
   mountClassFeaturesPanel,
-  resetClassFeaturesOnRest
+  resetClassFeaturesOnRest,
+  getPinFeatIds
 } from './classFeatures.js';
 
 const FLAME_ICON_SVG =
@@ -1247,8 +1248,10 @@ export function mountDnd5eSheet({
     const pb = calcProfBonus(pin.sheet.level);
     q('#sh-prof-val').textContent = fmtSigned(pb);
 
+    const featIds = getPinFeatIds(pin);
     const dexMod = calcMod(pin.sheet.abilities.dex);
-    const initTotal = dexMod + (Number(pin.sheet.initMisc) || 0);
+    const alertBonus = featIds.includes('alert') ? 5 : 0;
+    const initTotal = dexMod + (Number(pin.sheet.initMisc) || 0) + alertBonus;
     q('#sh-init-val').textContent = fmtSigned(initTotal);
 
     DND_ABILITIES.forEach((ab) => {
@@ -1272,16 +1275,17 @@ export function mountDnd5eSheet({
       kDot.classList.toggle('is-expert', rank === 2);
     });
 
-        q('#sh-passive-perc').textContent = String(10 + percTotal);
+    const observantBonus = featIds.includes('observant') ? 5 : 0;
+    q('#sh-passive-perc').textContent = String(10 + percTotal + observantBonus);
     classFeaturesHandle?.refresh();
   }
   recalcSheetDom();
 
-  q('#sh-init-roll').onclick = () => {
-    const initTotal = calcMod(pin.sheet.abilities.dex) + (Number(pin.sheet.initMisc) || 0);
-    rollWithPin('Iniciativa', initTotal, { kind: 'initiative', ability: 'dex' });
+    q('#sh-init-roll').onclick = () => {
+    const alertBonus = getPinFeatIds(pin).includes('alert') ? 5 : 0;
+    const initTotal = calcMod(pin.sheet.abilities.dex) + (Number(pin.sheet.initMisc) || 0) + alertBonus;
+    rollWithPin('Iniciativa' + (alertBonus ? ' (Alerta +5)' : ''), initTotal, { kind: 'initiative', ability: 'dex' });
   };
-
   shLevel.oninput = () => {
     pin.sheet.level = Math.max(1, Math.min(20, Number(shLevel.value) || 1));
     const clsObj = getClassById(pin.sheet.classId);
