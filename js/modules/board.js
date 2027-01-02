@@ -38,6 +38,13 @@ import {
   hitTestLightingOpening,
   handleLightingOpeningClick
 } from './lighting.js';
+import {
+  drawSpellAreaOverlay,
+  hasActiveSpellAoeVisuals,
+  handleSpellAoePointerDown,
+  handleSpellAoePointerMove,
+  handleSpellAoePointerUp
+} from './spells.js';
 export class BoardEngine {
   constructor(canvas, { onCameraChange, onCellHover, onPinClick, onPinMoved, onPlacePin } = {}) {
     this.canvas = canvas;
@@ -123,7 +130,12 @@ export class BoardEngine {
       const pos = this._getLocalPos(e);
       const scene = getActiveScene();
 
-            // Modo de desenho de área escura parcial (Mestre)
+      // Modo de mira de Magia em Área
+      if (scene && handleSpellAoePointerDown(e, this.screenToWorld(pos.x, pos.y), this)) {
+        return;
+      }
+
+      // Modo de desenho de área escura parcial (Mestre)
       if (scene && handleLightingPointerDown(e, this.screenToWorld(pos.x, pos.y), this)) {
         return;
       }
@@ -218,6 +230,9 @@ export class BoardEngine {
         el.addEventListener('pointermove', (e) => {
       const pos = this._getLocalPos(e);
 
+            if (handleSpellAoePointerMove(e, this.screenToWorld(pos.x, pos.y), this)) {
+        return;
+      }
       if (handleLightingPointerMove(e, this.screenToWorld(pos.x, pos.y), this)) {
         return;
       }
@@ -309,6 +324,9 @@ export class BoardEngine {
 
     const releasePointer = (e) => {
       const relPos = this._getLocalPos(e);
+            if (handleSpellAoePointerUp(e, this.screenToWorld(relPos.x, relPos.y), this)) {
+        return;
+      }
       if (handleLightingPointerUp(e, this.screenToWorld(relPos.x, relPos.y), this)) {
         return;
       }
@@ -575,8 +593,11 @@ export class BoardEngine {
     // 7.5. Esferas de armas equipadas ao redor do token (.png transparente)
     drawEquippedWeaponOrbs(ctx, scene, this.camera.zoom, state.role, () => this.requestRender());
 
-    // 7.6. Etiqueta flutuante da distância percorrida
+        // 7.6. Etiqueta flutuante da distância percorrida
     drawPinMovementBadge(ctx, scene, this.camera.zoom);
+
+    // 7.7. Área de Magias (mira interativa + pulso de lançamento)
+    drawSpellAreaOverlay(ctx, this, scene, now);
     ctx.restore();
 
         // 8. Camada de Iluminação, Escuridão (Normal / Escuro Total / Breu) e Visão no Escuro
@@ -586,7 +607,7 @@ export class BoardEngine {
     syncGmPinFloatBar(this);
 
     // Loop suave se houver pins animados, aliados seguindo ou chamas tremulando
-    if (hasAnimatedPins(scene) || followersMoving || hasActiveFollowers(scene) || hasAnimatedLights(scene)) {
+        if (hasAnimatedPins(scene) || followersMoving || hasActiveFollowers(scene) || hasAnimatedLights(scene) || hasActiveSpellAoeVisuals(scene)) {
       this.requestRender();
     }
   }
