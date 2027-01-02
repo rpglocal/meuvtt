@@ -1208,6 +1208,7 @@ export function resolvePinCatalogCategory(pin) {
   if (!pin) return 'local';
   if (pin.type === 'player' || (pin.type === 'npc' && pin.roleTag === 'player')) return 'player';
   if (pin.type === 'npc') return 'npc';
+  if (pin.type === 'item') return 'item';
   if (pin.type === 'document') return 'document';
   return 'local';
 }
@@ -1238,6 +1239,19 @@ export function sanitizePinForCatalog(pin, forcedCategory = null) {
       data.accessPin = '';
       data.hidden = false;
     }
+    } else if (category === 'item') {
+    delete data.isDropped;
+    data.items = Array.isArray(data.items)
+      ? data.items.map((it) => ({ ...it, equipped: false, lit: false }))
+      : [];
+    data.coins = {
+      cp: Math.max(0, Number(data.coins?.cp) || 0),
+      sp: Math.max(0, Number(data.coins?.sp) || 0),
+      ep: Math.max(0, Number(data.coins?.ep) || 0),
+      gp: Math.max(0, Number(data.coins?.gp) || 0),
+      pp: Math.max(0, Number(data.coins?.pp) || 0)
+    };
+    data.removeWhenEmpty = data.removeWhenEmpty !== false;
   } else if (category === 'document') {
     data.collected = false;
   }
@@ -1371,8 +1385,18 @@ export function spawnPinFromCatalogTemplate(sceneId, templateId, position = null
       }
       notify('pins');
     }
-  } else if (tpl.category === 'npc') {
-    createdPin = addNpcPin(sceneId, cfg);
+    } else if (tpl.category === 'item') {
+    if (Array.isArray(cfg.items)) {
+      cfg.items = cfg.items.map((it, idx) => ({
+        ...it,
+        id: `item_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        equipped: false,
+        lit: false
+      }));
+    }
+    createdPin = addItemPin(sceneId, cfg);
+  } else if (tpl.category === 'document') {
+    createdPin = addDocumentPin(sceneId, cfg);
     if (createdPin) {
       if (cloned.dialogueImageId) createdPin.dialogueImageId = cloned.dialogueImageId;
       if (cloned.sheet) createdPin.sheet = deepCloneSafe(cloned.sheet);
