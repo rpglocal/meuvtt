@@ -732,11 +732,19 @@ export function computeItemAttackStats(item, pin) {
     }
   }
 
-  // 3. Bárbaro Em Fúria (+2 / +3 / +4 dano em ataques corpo a corpo usando FOR)
+    // 3. Bárbaro Em Fúria (+2 / +3 / +4 dano em ataques corpo a corpo usando FOR)
   if (sheet.classId === 'barbarian' && Boolean(cf.flags?.raging) && isMelee && usedAbility === 'str') {
     const rageDmg = lv >= 16 ? 4 : lv >= 9 ? 3 : 2;
     extraDmg += rageDmg;
     activeBonuses.push('Fúria +' + rageDmg);
+  }
+
+  // 4. Guerreiro Campeão: Crítico Aprimorado (Nv 3: 19–20) e Crítico Superior (Nv 15: 18–20)
+  let critMin = 20;
+  if (sheet.classId === 'fighter' && sheet.subclassId === 'champion' && isWeaponForClassBonuses(item)) {
+    if (lv >= 15) critMin = 18;
+    else if (lv >= 3) critMin = 19;
+    if (critMin < 20) activeBonuses.push('Crít. ' + critMin + '–20');
   }
 
   const profAdd = item.proficient !== false ? pb : 0;
@@ -763,6 +771,7 @@ export function computeItemAttackStats(item, pin) {
     usedAbility,
     abTag,
     toHit,
+    critMin,
     attackFormula,
     damageFormula,
     damageLabel: dmgPart,
@@ -970,7 +979,8 @@ export function triggerEquippedItemAttack(pin, item, opts = {}) {
       color: pin.color || '#2563eb',
       secret: isSecret,
       attackerPinId: pin.id,
-      damageType: item.damageType || ''
+      damageType: item.damageType || '',
+      critMin: stats.critMin || 20
     }
   );
 }
