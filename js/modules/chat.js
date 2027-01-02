@@ -1183,6 +1183,268 @@ function showSpellActionFloatingCard(entry) {
   }
 }
 
+function canCurrentUserActOnAoeTarget(t, mode) {
+  if (!t) return false;
+  if (mode === 'save') {
+    if (t.status !== 'awaiting_save' && t.status !== 'awaiting_damage') return false;
+    return t.targetIsPlayer ? isTargetOwnedByCurrentPlayer(t.sceneId, t.targetPinId) : state.role === 'gm';
+  }
+  if (mode === 'heal') {
+    if (t.status !== 'pending' || !(t.healAmount > 0)) return false;
+    if (state.role === 'gm') return true;
+    if (t.targetIsPlayer && isTargetOwnedByCurrentPlayer(t.sceneId, t.targetPinId)) return true;
+    return Boolean(t.casterPinId && state.activePlayerPinId === t.casterPinId);
+  }
+  if (mode === 'auto_damage') {
+    if (t.status !== 'pending' || !(t.baseDamage > 0)) return false;
+    return t.targetIsPlayer ? isTargetOwnedByCurrentPlayer(t.sceneId, t.targetPinId) : state.role === 'gm';
+  }
+  return false;
+}
+
+function emitAoeTargetResolve(entryId, target) {
+  window.dispatchEvent(
+    new CustomEvent('vtt:chat-resolve', {
+      detail: {
+        entryId,
+        resolveKind: 'spellAoe',
+        targetPinId: target.targetPinId,
+        targetPatch: {
+          status: target.status,
+          saveRoll: target.saveRoll || null,
+          appliedDamage: target.appliedDamage || 0,
+          appliedMode: target.appliedMode || null,
+          appliedHeal: target.appliedHeal || 0,
+          tempAbsorbed: target.tempAbsorbed || 0
+        }
+      }
+    })
+  );
+}
+
+function executeAoeTargetSaveRoll(entryId, targetPinId, advMode = 'normal', silent = false) {
+  const entry = chatState.entries.find((e) => e.id === entryId);
+  const aoe = entry?.spellAoe;
+  const t = aoe?.targets?.find((x) => x.targetPinId === targetPinId);
+  if (!t || t.status !== 'awaiting_save' || !canCurrentUserActOnAoeTarget(t, 'save')) return;
+
+  const scene = getSceneById(t.sceneId) || getActiveScene();
+  const targetPin = scene?.pins?.find((p) => p.id === t.targetPinId);
+  const abKey = aoe.abilityKey || SAVE_AB_MAP[aoe.abilityShort] || 'dex';
+  const { bonus, isProf } = getPinSaveBonus(targetPin, abKey);
+
+  const dicePart = advMode === 'adv' ? '2d20kh1' : advMode === 'dis' ? '2d20kl1' : '1d20';
+  const res = evaluateDiceFormula(dicePart + (bonus === 0 ? '' : fmtSigned(bonus)));
+  if (!res) return;
+
+  const success = res.total >= Number(aoe.dc || 10);
+  t.saveRoll = {
+    total: res.total,
+    bonus,
+    isProf,
+    advMode,
+    terms: res.terms,
+    success
+  };
+
+  const hasDamage = Number(t.baseDamage) > 0 && aoe.saveEffect !== 'condition';
+  if (!hasDamage) {
+    t.status = 'resolved';
+    t.appliedDamage = 0;
+    t.appliedMode = success ? 'saved_none' : 'effect';
+  } else {
+    t.status = 'awaiting_damage';
+    const sug = computeSpellSaveSuggestedDamage({
+      ...t,
+      saveEffect: aoe.saveEffect,
+      damageType: aoe.damageType
+    });
+    t.suggestedDamage = sug.finalDmg;
+    t.suggestedMode = sug.ruleMode;
+    t.affinity = sug.affinity;
+    t.affinityLabel = sug.affinityLabel;
+  }
+
+  if (!silent) {
+    showToast(t.targetName + ': ' + (success ? 'SUCESSO' : 'FALHA') + ' (' + res.total + ' vs CD ' + aoe.dc + ')');
+  }
+
+  emitAoeTargetResolve(entryId, t);
+  syncPendingApprovalCards();
+  renderChatFeed();
+}
+
+function resolveAoeTargetDamage(entryId, targetPinId, decision, manualAmount = null, silent = false) {
+  const entry = chatState.entries.find((e) => e.id === entryId);
+  const aoe = entry?.spellAoe;
+  const t = aoe?.targets?.find((x) => x.targetPinId === targetPinId);
+  if (!t || !canCurrentUserActOnAoeTarget(t, aoe.mode)) return;
+
+  if (decision === 'decline') {
+    t.status = 'declined';
+    t.appliedDamage = 0;
+    t.appliedMode = 'decline';
+  } else {
+    const base = Math.max(0, Number(t.baseDamage) || 0);
+    const sug =
+      aoe.mode === 'save'
+        ? computeSpellSaveSuggestedDamage({ ...t, saveEffect: aoe.saveEffect, damageType: aoe.damageType })
+        : { finalDmg: t.suggestedDamage ?? base, ruleMode: t.suggestedMode || 'full' };
+
+    const finalDmg =
+      decision === 'manual' && manualAmount !== null
+        ? Math.max(0, Math.floor(Number(manualAmount) || 0))
+        : decision === 'half'
+        ? Math.floor(base / 2)
+        : decision === 'double'
+        ? base * 2
+        : decision === 'suggested'
+        ? Math.max(0, Number(sug.finalDmg))
+        : base;
+
+    const out = finalDmg > 0 ? applyDamageToPin(t.sceneId, t.targetPinId, finalDmg) : { absorbed: 0 };
+    if (finalDmg > 0 && !out) {
+      if (!silent) showToast('Alvo "' + t.targetName + '" não encontrado.', 'error');
+      return;
+    }
+
+    t.status = 'resolved';
+    t.appliedDamage = finalDmg;
+    t.appliedMode = decision === 'suggested' ? sug.ruleMode : decision;
+    t.tempAbsorbed = out?.absorbed || 0;
+
+    if (finalDmg > 0 && out) {
+      window.dispatchEvent(
+        new CustomEvent('vtt:pin-stats-changed', {
+          detail: { sceneId: t.sceneId, pinId: t.targetPinId, hp: out.newHp, maxHp: out.maxHp, ac: out.ac }
+        })
+      );
+    }
+    if (!silent) {
+      showToast(finalDmg === 0 ? t.targetName + ': 0 de dano.' : t.targetName + ': −' + finalDmg + ' PV');
+    }
+  }
+
+  emitAoeTargetResolve(entryId, t);
+  syncPendingApprovalCards();
+  renderChatFeed();
+}
+
+function resolveAoeTargetHeal(entryId, targetPinId, decision, manualAmount = null, silent = false) {
+  const entry = chatState.entries.find((e) => e.id === entryId);
+  const aoe = entry?.spellAoe;
+  const t = aoe?.targets?.find((x) => x.targetPinId === targetPinId);
+  if (!t || !canCurrentUserActOnAoeTarget(t, 'heal')) return;
+
+  if (decision === 'decline') {
+    t.status = 'declined';
+    t.appliedHeal = 0;
+  } else {
+    const val =
+      decision === 'manual' && manualAmount !== null
+        ? Math.max(0, Math.floor(Number(manualAmount) || 0))
+        : Math.max(0, Number(t.healAmount) || 0);
+    const out = applyHealToPin(t.sceneId, t.targetPinId, val, {
+      isTempHp: Boolean(aoe.isTempHp),
+      isMaxHpBoost: Boolean(aoe.isMaxHpBoost)
+    });
+    if (!out) return;
+    t.status = 'resolved';
+    t.appliedHeal = val;
+    window.dispatchEvent(
+      new CustomEvent('vtt:pin-stats-changed', {
+        detail: { sceneId: t.sceneId, pinId: t.targetPinId, hp: out.newHp, maxHp: out.maxHp, ac: out.ac }
+      })
+    );
+    if (!silent) showToast(t.targetName + ' recebeu +' + val + ' PV!');
+  }
+
+  emitAoeTargetResolve(entryId, t);
+  syncPendingApprovalCards();
+  renderChatFeed();
+}
+
+function showSpellAoeFloatingCard(entry) {
+  const aoe = entry?.spellAoe;
+  if (!aoe || !Array.isArray(aoe.targets) || !aoe.targets.length) return;
+  const myPending = aoe.targets.filter((t) => canCurrentUserActOnAoeTarget(t, aoe.mode));
+  if (!myPending.length) return;
+  if (document.querySelector('.gm-dmg-card[data-entry-id="' + entry.id + '"]')) return;
+
+  const stack = getOrCreateGmDamageQueue();
+  const card = document.createElement('div');
+  card.className = 'gm-dmg-card glass ' + (aoe.mode === 'heal' ? 'is-heal' : 'is-save');
+  card.dataset.entryId = entry.id;
+
+  const elemIcon = aoe.aoeMeta?.elementIcon || '✧';
+  const shapeLbl = aoe.aoeMeta?.shapeLabel || 'Área';
+  const needSave = myPending.filter((t) => t.status === 'awaiting_save');
+  const needDmg = myPending.filter((t) => t.status === 'awaiting_damage' || (aoe.mode === 'auto_damage' && t.status === 'pending'));
+  const needHeal = myPending.filter((t) => aoe.mode === 'heal' && t.status === 'pending');
+
+  let actionsHtml = '';
+  if (needSave.length === 1) {
+    actionsHtml = '<button type="button" class="btn btn-primary btn-sm" id="aoe-fl-save-one">Rolar ' + aoe.abilityShort + ' (' + needSave[0].targetName + ')</button>';
+  } else if (needSave.length > 1) {
+    actionsHtml = '<button type="button" class="btn btn-primary btn-sm" id="aoe-fl-save-all">Rolar Todos (' + needSave.length + ')</button>';
+  }
+  if (needDmg.length === 1) {
+    const sug = aoe.mode === 'save'
+      ? computeSpellSaveSuggestedDamage({ ...needDmg[0], saveEffect: aoe.saveEffect, damageType: aoe.damageType }).finalDmg
+      : needDmg[0].baseDamage;
+    actionsHtml +=
+      '<button type="button" class="btn btn-primary btn-sm" id="aoe-fl-dmg-one">Aplicar em ' + needDmg[0].targetName + ' (−' + sug + ')</button>' +
+      '<button type="button" class="btn btn-danger-ghost btn-sm" id="aoe-fl-dec-one">Recusar</button>';
+  } else if (needDmg.length > 1) {
+    actionsHtml += '<button type="button" class="btn btn-primary btn-sm" id="aoe-fl-dmg-all">Aplicar Dano em Todos (' + needDmg.length + ')</button>';
+  }
+  if (needHeal.length > 0) {
+    actionsHtml += '<button type="button" class="btn btn-primary btn-sm" id="aoe-fl-heal-all">Curar Todos (' + needHeal.length + ')</button>';
+  }
+
+  card.innerHTML =
+    '<div class="gm-dmg-head">' +
+      '<strong><span>' + elemIcon + ' ' + aoe.spellName + ' (' + shapeLbl + ')</span></strong>' +
+      (aoe.mode === 'save' ? '<span class="mini-badge">CD ' + aoe.dc + ' ' + aoe.abilityShort + '</span>' : '') +
+    '</div>' +
+    '<div class="gm-dmg-summary"></div>' +
+    '<div class="gm-dmg-actions">' + actionsHtml + '</div>';
+
+  card.querySelector('.gm-dmg-summary').textContent =
+    myPending.map((t) => t.targetName).join(', ') +
+    (aoe.baseDamage > 0 ? ' • ' + aoe.baseDamage + ' ' + (aoe.damageType || '') : '');
+
+  card.querySelector('#aoe-fl-save-one')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    executeAoeTargetSaveRoll(entry.id, needSave[0].targetPinId, 'normal');
+  });
+  card.querySelector('#aoe-fl-save-all')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    needSave.forEach((t) => executeAoeTargetSaveRoll(entry.id, t.targetPinId, 'normal', true));
+    showToast('Resistências roladas para ' + needSave.length + ' alvos.');
+  });
+  card.querySelector('#aoe-fl-dmg-one')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    resolveAoeTargetDamage(entry.id, needDmg[0].targetPinId, 'suggested');
+  });
+  card.querySelector('#aoe-fl-dec-one')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    resolveAoeTargetDamage(entry.id, needDmg[0].targetPinId, 'decline');
+  });
+  card.querySelector('#aoe-fl-dmg-all')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    needDmg.forEach((t) => resolveAoeTargetDamage(entry.id, t.targetPinId, 'suggested', null, true));
+    showToast('Dano aplicado em ' + needDmg.length + ' alvos.');
+  });
+  card.querySelector('#aoe-fl-heal-all')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    needHeal.forEach((t) => resolveAoeTargetHeal(entry.id, t.targetPinId, 'accept', null, true));
+    showToast('Cura aplicada em ' + needHeal.length + ' alvos.');
+  });
+
+  stack.appendChild(card);
+}
+
 function syncPendingApprovalCards() {
   const stack = document.getElementById('gm-dmg-approval-stack');
   if (stack) stack.innerHTML = '';
@@ -1191,6 +1453,8 @@ function syncPendingApprovalCards() {
       showGmDamageApprovalCard(entry);
     } else if (canCurrentUserActOnSpellSave(entry.spellSave) || canCurrentUserApplySpellHeal(entry.spellHeal)) {
       showSpellActionFloatingCard(entry);
+    } else if (entry.spellAoe) {
+      showSpellAoeFloatingCard(entry);
     }
   });
 }
@@ -1619,6 +1883,183 @@ function renderChatFeed() {
         body.appendChild(saveBox);
       }
 
+            // Bloco de Magia em Área (múltiplos alvos)
+      const aoe = entry.spellAoe;
+      if (aoe) {
+        const aoeWrap = document.createElement('div');
+        const targets = Array.isArray(aoe.targets) ? aoe.targets : [];
+        const myNeedSave = targets.filter((t) => t.status === 'awaiting_save' && canCurrentUserActOnAoeTarget(t, 'save'));
+        const myNeedDmg = targets.filter(
+          (t) => (t.status === 'awaiting_damage' || (aoe.mode === 'auto_damage' && t.status === 'pending')) && canCurrentUserActOnAoeTarget(t, aoe.mode)
+        );
+        const myNeedHeal = targets.filter((t) => aoe.mode === 'heal' && t.status === 'pending' && canCurrentUserActOnAoeTarget(t, 'heal'));
+
+        const headBar = document.createElement('div');
+        headBar.className = 'chat-aoe-head-bar';
+        headBar.innerHTML =
+          '<span><strong>' + (aoe.aoeMeta?.elementIcon || '✧') + ' ' + (aoe.aoeMeta?.shapeLabel || 'Área') + '</strong> • ' +
+            targets.length + (targets.length === 1 ? ' alvo' : ' alvos') +
+          '</span>' +
+          '<div class="chat-gm-approve-bar">' +
+            (myNeedSave.length > 1 ? '<button type="button" class="chat-ap-btn is-accept" data-aoe-all="save">Rolar Todos (' + myNeedSave.length + ')</button>' : '') +
+            (myNeedDmg.length > 1 ? '<button type="button" class="chat-ap-btn is-accept" data-aoe-all="dmg">Aplicar Todos (' + myNeedDmg.length + ')</button>' : '') +
+            (myNeedHeal.length > 1 ? '<button type="button" class="chat-ap-btn is-accept" data-aoe-all="heal">Curar Todos (' + myNeedHeal.length + ')</button>' : '') +
+          '</div>';
+
+        headBar.querySelector('[data-aoe-all="save"]')?.addEventListener('click', () => {
+          myNeedSave.forEach((t) => executeAoeTargetSaveRoll(entry.id, t.targetPinId, 'normal', true));
+          showToast('Resistências roladas para ' + myNeedSave.length + ' alvos.');
+        });
+        headBar.querySelector('[data-aoe-all="dmg"]')?.addEventListener('click', () => {
+          myNeedDmg.forEach((t) => resolveAoeTargetDamage(entry.id, t.targetPinId, 'suggested', null, true));
+          showToast('Dano aplicado em ' + myNeedDmg.length + ' alvos.');
+        });
+        headBar.querySelector('[data-aoe-all="heal"]')?.addEventListener('click', () => {
+          myNeedHeal.forEach((t) => resolveAoeTargetHeal(entry.id, t.targetPinId, 'accept', null, true));
+          showToast('Cura aplicada em ' + myNeedHeal.length + ' alvos.');
+        });
+        aoeWrap.appendChild(headBar);
+
+        if (!targets.length) {
+          const empty = document.createElement('span');
+          empty.className = 'chat-dmg-status-pill';
+          empty.textContent = 'Nenhum alvo visível dentro da área.';
+          aoeWrap.appendChild(empty);
+        } else {
+          const listBox = document.createElement('div');
+          listBox.className = 'chat-aoe-targets-list';
+
+          targets.forEach((t) => {
+            const row = document.createElement('div');
+            row.className = 'chat-aoe-target-row';
+
+            const top = document.createElement('div');
+            top.className = 'chat-aoe-target-top';
+            const nameEl = document.createElement('strong');
+            nameEl.textContent = t.targetName;
+            top.appendChild(nameEl);
+
+            if (t.saveRoll) {
+              const tag = document.createElement('span');
+              tag.className = 'chat-dmg-status-pill ' + (t.saveRoll.success ? 'is-accepted' : 'is-declined');
+              tag.textContent = (t.saveRoll.success ? '✓ Passou' : '✕ Falhou') + ' (' + t.saveRoll.total + ' vs CD ' + aoe.dc + ')';
+              top.appendChild(tag);
+            }
+            row.appendChild(top);
+
+            if (aoe.mode === 'save') {
+              if (t.status === 'awaiting_save') {
+                if (canCurrentUserActOnAoeTarget(t, 'save')) {
+                  const sc = getSceneById(t.sceneId) || getActiveScene();
+                  const tPin = sc?.pins?.find((p) => p.id === t.targetPinId);
+                  const { bonus } = getPinSaveBonus(tPin, aoe.abilityKey || SAVE_AB_MAP[aoe.abilityShort] || 'dex');
+                  const ctrl = document.createElement('div');
+                  ctrl.className = 'chat-gm-approve-bar';
+                  ctrl.innerHTML =
+                    '<button type="button" class="chat-ap-btn is-accept" data-ar="normal">Rolar ' + aoe.abilityShort + ' (' + fmtSigned(bonus) + ')</button>' +
+                    '<button type="button" class="chat-ap-btn" data-ar="adv" title="Vantagem">V</button>' +
+                    '<button type="button" class="chat-ap-btn" data-ar="dis" title="Desvantagem">D</button>';
+                  ctrl.querySelectorAll('[data-ar]').forEach((b) => {
+                    b.onclick = () => executeAoeTargetSaveRoll(entry.id, t.targetPinId, b.dataset.ar);
+                  });
+                  row.appendChild(ctrl);
+                } else {
+                  const wait = document.createElement('span');
+                  wait.className = 'chat-dmg-status-pill is-pending';
+                  wait.textContent = 'Aguardando ' + (t.targetIsPlayer ? t.targetName : 'Mestre') + ' rolar ' + aoe.abilityShort + '...';
+                  row.appendChild(wait);
+                }
+              } else if (t.status === 'awaiting_damage') {
+                if (canCurrentUserActOnAoeTarget(t, 'save')) {
+                  const sug = computeSpellSaveSuggestedDamage({ ...t, saveEffect: aoe.saveEffect, damageType: aoe.damageType });
+                  const ctrl = document.createElement('div');
+                  ctrl.innerHTML =
+                    (sug.affinityLabel ? '<div class="gm-dmg-auto-pill aff-tag-' + sug.affinity + '">' + sug.affinityLabel + '</div>' : '') +
+                    '<div class="chat-gm-approve-bar">' +
+                      '<button type="button" class="chat-ap-btn is-accept" data-ad="suggested">' + (sug.finalDmg === 0 ? 'Confirmar (0)' : 'Aplicar (−' + sug.finalDmg + ')') + '</button>' +
+                      '<button type="button" class="chat-ap-btn" data-ad="half">½ (−' + Math.floor(t.baseDamage / 2) + ')</button>' +
+                      '<button type="button" class="chat-ap-btn is-decline" data-ad="decline">Recusar</button>' +
+                    '</div>';
+                  ctrl.querySelectorAll('[data-ad]').forEach((b) => {
+                    b.onclick = () => resolveAoeTargetDamage(entry.id, t.targetPinId, b.dataset.ad);
+                  });
+                  row.appendChild(ctrl);
+                } else {
+                  const wait = document.createElement('span');
+                  wait.className = 'chat-dmg-status-pill is-pending';
+                  wait.textContent = 'Aguardando confirmação do dano...';
+                  row.appendChild(wait);
+                }
+              } else if (t.status === 'resolved') {
+                const done = document.createElement('span');
+                done.className = 'chat-dmg-status-pill is-accepted';
+                done.textContent =
+                  aoe.saveEffect === 'condition' && !(t.baseDamage > 0)
+                    ? (t.saveRoll?.success ? '✓ Resistiu ao efeito' : '⚠ Afetado por ' + aoe.spellName)
+                    : (t.appliedDamage === 0 ? '✓ 0 de dano' : '✓ Dano aplicado: −' + t.appliedDamage + ' PV');
+                row.appendChild(done);
+              } else if (t.status === 'declined') {
+                const dec = document.createElement('span');
+                dec.className = 'chat-dmg-status-pill is-declined';
+                dec.textContent = 'Recusado (ajuste manual)';
+                row.appendChild(dec);
+              }
+            } else if (aoe.mode === 'heal') {
+              if (t.status === 'pending' && canCurrentUserActOnAoeTarget(t, 'heal')) {
+                const ctrl = document.createElement('div');
+                ctrl.className = 'chat-gm-approve-bar';
+                ctrl.innerHTML =
+                  '<button type="button" class="chat-ap-btn is-accept" data-ah="accept">Curar (+' + t.healAmount + ' PV)</button>' +
+                  '<button type="button" class="chat-ap-btn is-decline" data-ah="decline">Ignorar</button>';
+                ctrl.querySelectorAll('[data-ah]').forEach((b) => {
+                  b.onclick = () => resolveAoeTargetHeal(entry.id, t.targetPinId, b.dataset.ah);
+                });
+                row.appendChild(ctrl);
+              } else if (t.status === 'resolved') {
+                const done = document.createElement('span');
+                done.className = 'chat-dmg-status-pill is-accepted';
+                done.textContent = '✓ Curado: +' + t.appliedHeal + ' PV';
+                row.appendChild(done);
+              } else if (t.status === 'declined') {
+                const dec = document.createElement('span');
+                dec.className = 'chat-dmg-status-pill is-declined';
+                dec.textContent = 'Cura ignorada';
+                row.appendChild(dec);
+              }
+            } else if (aoe.mode === 'auto_damage') {
+              if (t.status === 'pending' && canCurrentUserActOnAoeTarget(t, 'auto_damage')) {
+                const ctrl = document.createElement('div');
+                ctrl.className = 'chat-gm-approve-bar';
+                ctrl.innerHTML =
+                  '<button type="button" class="chat-ap-btn is-accept" data-ad="full">Aplicar (−' + t.baseDamage + ')</button>' +
+                  '<button type="button" class="chat-ap-btn" data-ad="half">½ (−' + Math.floor(t.baseDamage / 2) + ')</button>' +
+                  '<button type="button" class="chat-ap-btn is-decline" data-ad="decline">Recusar</button>';
+                ctrl.querySelectorAll('[data-ad]').forEach((b) => {
+                  b.onclick = () => resolveAoeTargetDamage(entry.id, t.targetPinId, b.dataset.ad);
+                });
+                row.appendChild(ctrl);
+              } else if (t.status === 'resolved') {
+                const done = document.createElement('span');
+                done.className = 'chat-dmg-status-pill is-accepted';
+                done.textContent = '✓ Dano aplicado: −' + t.appliedDamage + ' PV';
+                row.appendChild(done);
+              }
+            } else {
+              const eff = document.createElement('span');
+              eff.className = 'chat-dmg-status-pill';
+              eff.textContent = 'Dentro da área de ' + aoe.spellName;
+              row.appendChild(eff);
+            }
+
+            listBox.appendChild(row);
+          });
+
+          aoeWrap.appendChild(listBox);
+        }
+
+        body.appendChild(aoeWrap);
+      }
+
       // Bloco de Cura / PV Temporários no Alvo Mirado
       const sh = entry.spellHeal;
       if (sh) {
@@ -1695,13 +2136,15 @@ function appendEntry(entry, { broadcast = true, animate3d = false } = {}) {
 
   renderChatFeed();
 
-    if (canCurrentUserResolveDamage(entry.attackResolution)) {
+      if (canCurrentUserResolveDamage(entry.attackResolution)) {
     showGmDamageApprovalCard(entry);
   } else if (
     canCurrentUserActOnSpellSave(entry.spellSave) ||
     canCurrentUserApplySpellHeal(entry.spellHeal)
   ) {
     showSpellActionFloatingCard(entry);
+  } else if (entry.spellAoe) {
+    showSpellAoeFloatingCard(entry);
   }
   if (animate3d && entry.kind === 'roll' && Array.isArray(entry.visualDice) && entry.visualDice.length) {
     rollDiceOnBoard3D(entry.visualDice, entry).then((ok) => {
@@ -2077,6 +2520,92 @@ export function castTargetedSpellToChat({
   return entry;
 }
 
+export function castAreaSpellToChat({
+  speaker,
+  color,
+  casterPinId = null,
+  label,
+  spellName,
+  mode = 'save',
+  formula = '',
+  damageType = '',
+  saveAbility = '',
+  saveDc = 12,
+  saveEffect = 'half',
+  isTempHp = false,
+  isMaxHpBoost = false,
+  description = '',
+  metaText = '',
+  targets = [],
+  targetSceneId = null,
+  aoeMeta = null,
+  secret = false
+}) {
+  const sp = speaker ? { name: speaker, color: color || '#a855f7' } : getDefaultSpeaker();
+  const cleanFormula = String(formula || '').trim();
+  const parsed = cleanFormula ? parseDamageInput(cleanFormula, false, damageType) : { result: null };
+  const rollRes = parsed.result;
+  const numericVal = rollRes ? Math.max(0, Number(rollRes.total) || 0) : 0;
+
+  const builtTargets = (Array.isArray(targets) ? targets : []).map((tPin) => {
+    const targetIsPlayer = Boolean(
+      tPin.type === 'player' || (tPin.type === 'npc' && tPin.roleTag === 'player')
+    );
+    return {
+      sceneId: targetSceneId,
+      targetPinId: tPin.id,
+      targetName: tPin.name || 'Alvo',
+      targetIsPlayer,
+      casterPinId: casterPinId || null,
+      baseDamage: numericVal,
+      healAmount: mode === 'heal' ? numericVal : 0,
+      status: mode === 'save' ? 'awaiting_save' : mode === 'heal' || mode === 'auto_damage' ? 'pending' : 'affected',
+      saveRoll: null,
+      appliedDamage: 0,
+      appliedMode: null,
+      appliedHeal: 0,
+      tempAbsorbed: 0
+    };
+  });
+
+  const hasVisualDice = Boolean(rollRes && Array.isArray(rollRes.visualDice) && rollRes.visualDice.length > 0);
+  const entry = {
+    id: `roll_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'roll',
+    speaker: sp.name,
+    color: sp.color,
+    label: label || spellName || 'Magia em Área',
+    formula: rollRes ? rollRes.formula : '',
+    total: rollRes ? rollRes.total : 0,
+    terms: rollRes ? rollRes.terms : [],
+    visualDice: hasVisualDice ? rollRes.visualDice : [],
+    hasCrit: Boolean(rollRes?.hasCrit),
+    hasFumble: Boolean(rollRes?.hasFumble),
+    legacyText: rollRes ? '' : ((aoeMeta?.shapeLabel || 'Área') + ' lançada'),
+    spellAoe: {
+      mode,
+      spellName: spellName || label || 'Magia',
+      abilityKey: SAVE_AB_MAP[saveAbility] || 'dex',
+      abilityShort: saveAbility || '',
+      dc: Number(saveDc) || 12,
+      saveEffect: numericVal > 0 ? saveEffect : 'condition',
+      baseDamage: numericVal,
+      damageType: damageType || '',
+      isTempHp: Boolean(isTempHp),
+      isMaxHpBoost: Boolean(isMaxHpBoost),
+      aoeMeta: aoeMeta || null,
+      targets: builtTargets
+    },
+    spellDescription: description || '',
+    spellMeta: metaText || '',
+    secret: Boolean(secret && state.role === 'gm'),
+    time: nowTimeStr()
+  };
+
+  appendEntry(entry, { broadcast: true, animate3d: hasVisualDice });
+  return entry;
+}
+
 export function openChatDrawer() {
   const drawer = document.getElementById('chat-drawer');
   if (!drawer) return;
@@ -2395,9 +2924,19 @@ export function initChat() {
       return;
     }
 
-    if (d.resolveKind === 'spellHeal' && d.spellHeal && entry.spellHeal) {
+        if (d.resolveKind === 'spellHeal' && d.spellHeal && entry.spellHeal) {
       Object.assign(entry.spellHeal, d.spellHeal);
       dismissGmDamageCard(d.entryId);
+      renderChatFeed();
+      return;
+    }
+
+    if (d.resolveKind === 'spellAoe' && d.targetPinId && entry.spellAoe?.targets) {
+      const target = entry.spellAoe.targets.find((t) => t.targetPinId === d.targetPinId);
+      if (target && d.targetPatch) {
+        Object.assign(target, d.targetPatch);
+      }
+      syncPendingApprovalCards();
       renderChatFeed();
       return;
     }
