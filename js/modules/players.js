@@ -69,6 +69,10 @@ import {
   ensureSpellbookData,
   resetPinSpellSlots
 } from './spells.js';
+import {
+  mountClassFeaturesPanel,
+  resetClassFeaturesOnRest
+} from './classFeatures.js';
 
 const FLAME_ICON_SVG =
   '<svg class="ui-svg-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -130,7 +134,8 @@ export function createDefaultDnd5eSheet() {
     skills: {},
     deathSaves: { success: 0, fail: 0 },
     proficiencies: '',
-    features: ''
+    features: '',
+    classFeatures: {}
   };
 }
 
@@ -202,7 +207,11 @@ export function ensureDndSheetData(pin) {
       abilities: { ...def.abilities, ...(pin.sheet.abilities || {}) },
       saves: { ...def.saves, ...(pin.sheet.saves || {}) },
       skills: { ...(pin.sheet.skills || {}) },
-      deathSaves: { ...def.deathSaves, ...(pin.sheet.deathSaves || {}) }
+      deathSaves: { ...def.deathSaves, ...(pin.sheet.deathSaves || {}) },
+      classFeatures:
+        pin.sheet.classFeatures && typeof pin.sheet.classFeatures === 'object'
+          ? pin.sheet.classFeatures
+          : {}
     };
     if (pin.sheet.autoAc === undefined) pin.sheet.autoAc = true;
     resolveSheetClassAndRace(pin.sheet);
@@ -454,6 +463,8 @@ export function mountDnd5eSheet({
       '</div>' +
     '</div>' +
 
+    '<div id="sh-class-features-mount"></div>' +
+
     '<div class="dnd-card dnd-saves-card">' +
       '<div class="dnd-card-title">Testes de Resistência</div>' +
       '<div id="sh-saves-list" class="dnd-check-list dnd-saves-grid"></div>' +
@@ -594,6 +605,7 @@ export function mountDnd5eSheet({
   shFeatures.value = pin.sheet.features || '';
 
   let sheetRollMode = 'normal';
+  let classFeaturesHandle = null;
   container.querySelectorAll('.dnd-roll-mode-btn').forEach((btn) => {
     btn.onclick = () => {
       sheetRollMode = btn.dataset.rmode || 'normal';
@@ -823,6 +835,7 @@ export function mountDnd5eSheet({
     } else {
       pin.sheet.subclassName = '';
     }
+    classFeaturesHandle?.refresh();
     onHeaderRefresh?.();
     syncAutoAc(true);
     onPersist({ ac: pin.ac });
@@ -1189,16 +1202,20 @@ export function mountDnd5eSheet({
         if (!rolled) showToast('Use uma fórmula válida de Dado de Vida (ex.: 1d10).', 'error');
   };
 
-  q('#sh-short-rest').onclick = () => {
+    q('#sh-short-rest').onclick = () => {
     const hasMagic = isPinSpellcaster(pin);
     if (hasMagic) {
       resetPinSpellSlots(pin, sceneId, 'short');
-      onPersist({ spellbook: pin.spellbook });
     }
+    const restoredCf = resetClassFeaturesOnRest(pin, 'short');
+    classFeaturesHandle?.refresh();
+    onPersist(hasMagic ? { spellbook: pin.spellbook } : {});
+    const extraTxt = restoredCf.length ? ' • Restaurado: ' + restoredCf.join(', ') : '';
     showToast(
-      hasMagic
-        ? 'Descanso Curto: espaços de Pacto restaurados (role Dados de Vida acima se quiser curar PV).'
-        : 'Descanso Curto: clique no dado ao lado de Dados de Vida para recuperar PV.'
+      (hasMagic
+        ? 'Descanso Curto: espaços de Pacto restaurados'
+        : 'Descanso Curto concluído') +
+      extraTxt + '.'
     );
   };
 
@@ -1213,12 +1230,16 @@ export function mountDnd5eSheet({
     if (hasMagic) {
       resetPinSpellSlots(pin, sceneId, 'long');
     }
+    const restoredCf = resetClassFeaturesOnRest(pin, 'long');
+    classFeaturesHandle?.refresh();
     onPersist({ hp: maxHp, ...(hasMagic ? { spellbook: pin.spellbook } : {}) });
     emitSheetStats();
+    const extraTxt = restoredCf.length ? ' • Recursos: ' + restoredCf.join(', ') : '';
     showToast(
-      hasMagic
-        ? 'Descanso Longo: PV no máximo, testes de morte zerados e espaços de magia restaurados!'
-        : 'Descanso Longo: PV restaurado ao máximo e testes de morte zerados!'
+      (hasMagic
+        ? 'Descanso Longo: PV no máximo e espaços de magia restaurados'
+        : 'Descanso Longo: PV restaurado ao máximo') +
+      extraTxt + '!'
     );
   };
 
@@ -1251,7 +1272,8 @@ export function mountDnd5eSheet({
       kDot.classList.toggle('is-expert', rank === 2);
     });
 
-    q('#sh-passive-perc').textContent = String(10 + percTotal);
+        q('#sh-passive-perc').textContent = String(10 + percTotal);
+    classFeaturesHandle?.refresh();
   }
   recalcSheetDom();
 
@@ -1413,6 +1435,16 @@ export function mountDnd5eSheet({
       onPersist({ spellbook: pin.spellbook });
     };
   }
+
+    classFeaturesHandle = mountClassFeaturesPanel({
+    container: q('#sh-class-features-mount'),
+    pin,
+    getSecret,
+    onPersist: () => {
+      syncAutoAc(true);
+      onPersist();
+    }
+  });
 
   syncAutoAc(true);
   renderAttackMacros();
