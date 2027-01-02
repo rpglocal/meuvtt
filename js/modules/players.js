@@ -2476,11 +2476,12 @@ export async function openPlayerHub({ pin, sceneId, board, initialTab = 'sheet',
   root.classList.remove('hidden');
   root.setAttribute('aria-hidden', 'false');
 
-  root.querySelectorAll('.modal-tab').forEach((btn) => {
+    root.querySelectorAll('.modal-tab').forEach((btn) => {
     btn.onclick = () => {
       const target = btn.dataset.tab;
       root.querySelectorAll('.modal-tab').forEach((b) => b.classList.toggle('active', b === btn));
       root.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.dataset.pane === target));
+      if (target === 'inventory') invHandle?.renderInventoryAndBody?.();
     };
   });
 
