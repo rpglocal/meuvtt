@@ -30,6 +30,7 @@ import { GRID_LABELS } from './grid.js';
 import { openPinEditor, openPinViewer } from './pins.js';
 import { openNpcEditor, openNpcViewer, syncGmPinFloatBar } from './npcs.js';
 import { openDocumentEditor, openDocumentViewer, openInventoryModal } from './documents.js';
+import { openItemPinEditor, openItemPinViewer } from './items.js';
 import { openPlayerEditor, openPlayerHub, openPlayerJoinModal, openNpcSheetPopup } from './players.js';
 import { initMultiplayer, openMultiplayerModal } from './multiplayer.js';
 import { initChat } from './chat.js';
@@ -123,6 +124,7 @@ export function initUI(board) {
   const btnAddPinNpc = document.getElementById('btn-add-pin-npc');
   const btnAddPinDoc = document.getElementById('btn-add-pin-doc');
   const btnAddPinPlayer = document.getElementById('btn-add-pin-player');
+  const btnAddPinItem = document.getElementById('btn-add-pin-item');
   const btnOpenInventory = document.getElementById('btn-open-inventory');
   const inventoryCountBadge = document.getElementById('inventory-count-badge');
   const pinPlaceHint = document.getElementById('pin-place-hint');
@@ -255,8 +257,11 @@ export function initUI(board) {
         if (btnAddPinDoc) {
       btnAddPinDoc.textContent = active === 'document' ? 'Cancelar' : '+ Documento';
     }
-    if (btnAddPinPlayer) {
+        if (btnAddPinPlayer) {
       btnAddPinPlayer.textContent = active === 'player' ? 'Cancelar' : '+ Jogador';
+    }
+    if (btnAddPinItem) {
+      btnAddPinItem.textContent = active === 'item' ? 'Cancelar' : '+ Item';
     }
     if (active === 'local') {
       pinPlaceHint.textContent = 'Clique ou toque no mapa para posicionar o Pin Local.';
@@ -266,6 +271,8 @@ export function initUI(board) {
       pinPlaceHint.textContent = 'Clique ou toque no mapa para posicionar o Pin Documento.';
     } else if (active === 'player') {
       pinPlaceHint.textContent = 'Clique ou toque no mapa para posicionar o Personagem (Jogador).';
+    } else if (active === 'item') {
+      pinPlaceHint.textContent = 'Clique ou toque no mapa para posicionar o Pin Itens (baú/loot).';
     }
   }
 
@@ -283,7 +290,7 @@ export function initUI(board) {
     };
   }
 
-    if (btnAddPinDoc) {
+  if (btnAddPinDoc) {
     btnAddPinDoc.onclick = () => {
       const next = board.placementMode === 'document' ? null : 'document';
       board.setPlacementMode(next);
@@ -294,6 +301,14 @@ export function initUI(board) {
   if (btnAddPinPlayer) {
     btnAddPinPlayer.onclick = () => {
       const next = board.placementMode === 'player' ? null : 'player';
+      board.setPlacementMode(next);
+      syncPlacementUI(next);
+    };
+  }
+
+  if (btnAddPinItem) {
+    btnAddPinItem.onclick = () => {
+      const next = board.placementMode === 'item' ? null : 'item';
       board.setPlacementMode(next);
       syncPlacementUI(next);
     };
@@ -643,6 +658,24 @@ export function initUI(board) {
             ev.stopPropagation();
             openNpcEditor({ mode: 'edit', sceneId: scene.id, pin, board });
           };
+                } else if (pin.type === 'item') {
+          item.innerHTML = `
+            <span class="pin-dot-swatch"></span>
+            <span class="scene-item-name"></span>
+            <div class="scene-item-actions">
+              <button class="mini-btn btn-edit-pin" title="Editar Pin Itens">✎</button>
+            </div>
+          `;
+          item.querySelector('.pin-dot-swatch').style.background = pin.color || '#f59e0b';
+          const cnt = Array.isArray(pin.items) ? pin.items.length : 0;
+          item.querySelector('.scene-item-name').textContent =
+            `${pin.hidden ? '🙈 ' : ''}🎒 ${pin.name} (${cnt})`;
+
+          item.onclick = () => openItemPinViewer({ pin, sceneId: scene.id, board });
+          item.querySelector('.btn-edit-pin').onclick = (ev) => {
+            ev.stopPropagation();
+            openItemPinEditor({ mode: 'edit', sceneId: scene.id, pin, board });
+          };
         } else if (pin.type === 'document') {
           item.innerHTML = `
             <span class="pin-dot-swatch"></span>
@@ -822,6 +855,8 @@ export function initUI(board) {
       openPlayerHub({ pin, sceneId, board });
     } else if (pin.type === 'npc') {
       openNpcViewer({ pin, sceneId, board });
+        } else if (pin.type === 'item') {
+      openItemPinViewer({ pin, sceneId, board });
     } else if (pin.type === 'document') {
       openDocumentViewer({ pin, sceneId, board });
     } else {
