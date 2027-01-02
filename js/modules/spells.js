@@ -10,12 +10,14 @@ import { SPELLS_6_9_RAW } from '../data/spells_6_9.js';
 import {
   state,
   getActiveScene,
+  getSceneById,
   updatePin,
   getCombatTarget,
   addCustomSpell,
-  removeCustomSpell
+  removeCustomSpell,
+  isPinHiddenForRole
 } from '../core/state.js';
-import { rollMacroToChat, castTargetedSpellToChat } from './chat.js';
+import { rollMacroToChat, castTargetedSpellToChat, castAreaSpellToChat } from './chat.js';
 import { showToast, showModalConfirm } from './ui.js';
 import { getUiIcon } from './icons.js';
 
@@ -602,14 +604,966 @@ export function getSpellSaveDamageRule(spell) {
   return 'half';
 }
 
+// ========================================================
+// MOTOR DE MAGIAS EM ÁREA: ANÁLISE DE FORMA, ELEMENTO E MIRA NO MAPA
+// ========================================================
+let boundSpellsBoard = null;
+let activeAoeAim = null;   // estado da mira ativa antes de clicar em "Lançar Magia"
+const activeAoeBlasts = []; // explosões visuais ativas após lançar
+
+const AOE_TOKEN_BASE_CELLS = {
+  tiny: 0.5,
+  small: 1.0,
+  medium: 1.0,
+  large: 2.0,
+  huge: 3.0,
+  gargantuan: 4.0
+};
+
+const AOE_FACING_RAD = {
+  right: 0,
+  front: Math.PI / 2,
+  left: Math.PI,
+  back: -Math.PI / 2
+};
+
+// Magias que citam medidas na descrição mas NÃO são magias táticas de área sobre alvos
+const AOE_EXCLUDED_IDS = new Set([
+  'ilusao-menor', 'luz', 'espirro-acido', 'alarme', 'imagem-silenciosa',
+  'detectar-magia', 'detectar-o-bem-e-mal', 'detectar-veneno-e-doenca',
+  'detectar-pensamentos', 'falar-com-plantas', 'forca-fantasmagorica',
+  'imagem-maior', 'fabricar', 'santuario-particular-de-mordenkainen',
+  'terreno-alucinogeno', 'criacao', 'desintegrar', 'ilusao-programada',
+  'mover-terra', 'mansao-magnifica-de-mordenkainen', 'antipatia-simpatia',
+  'controlar-o-clima', 'semiplano', 'globos-de-luz'
+]);
+
+// Ajustes finos D&D 5e (2014) para casos com forma ou origem específica
+const AOE_OVERRIDES = {
+  'bracos-de-hadar':              { shape: 'circle', radius: 3,   origin: 'self',      excludeCaster: true },
+  'onda-trovejante':              { shape: 'cube',   size: 4.5,   origin: 'self-edge', excludeCaster: true },
+  'maos-flamejantes':             { shape: 'cone',   length: 4.5, origin: 'self',      excludeCaster: true },
+  'leque-cromatico':              { shape: 'cone',   length: 4.5, origin: 'self',      excludeCaster: true },
+  'lufada-de-vento':              { shape: 'line',   length: 18,  width: 3,   origin: 'self', excludeCaster: true },
+  'espirito-guardiao':            { shape: 'circle', radius: 4.5, origin: 'self',      excludeCaster: true },
+  'conjurar-rajada':              { shape: 'cone',   length: 18,  origin: 'self',      excludeCaster: true },
+  'medo':                         { shape: 'cone',   length: 9,   origin: 'self',      excludeCaster: true },
+  'relampago':                    { shape: 'line',   length: 30,  width: 1.5, origin: 'self', excludeCaster: true },
+  'muralha-de-vento':             { shape: 'line',   length: 15,  width: 1.5, origin: 'point', excludeCaster: false },
+  'muralha-de-fogo':              { shape: 'line',   length: 18,  width: 3,   origin: 'point', excludeCaster: false },
+  'cone-de-frio':                 { shape: 'cone',   length: 18,  origin: 'self',      excludeCaster: true },
+  'onda-destrutiva':              { shape: 'circle', radius: 9,   origin: 'self',      excludeCaster: true },
+  'barreira-de-laminas':          { shape: 'line',   length: 30,  width: 1.5, origin: 'point', excludeCaster: false },
+  'muralha-de-espinhos':          { shape: 'line',   length: 18,  width: 3,   origin: 'point', excludeCaster: false },
+  'muralha-de-gelo':              { shape: 'line',   length: 18,  width: 1.5, origin: 'point', excludeCaster: false },
+  'raio-solar':                   { shape: 'line',   length: 18,  width: 1.5, origin: 'self', excludeCaster: true },
+  'palavra-divina':               { shape: 'circle', radius: 9,   origin: 'self',      excludeCaster: true },
+  'rajada-prismatica':            { shape: 'cone',   length: 18,  origin: 'self',      excludeCaster: true },
+  'tempestade-de-fogo':           { shape: 'cube',   size: 9,     origin: 'point',     excludeCaster: false },
+  'tsunami':                      { shape: 'line',   length: 90,  width: 15,  origin: 'point', excludeCaster: false },
+  'muralha-prismatica':           { shape: 'line',   length: 27,  width: 1.5, origin: 'point', excludeCaster: false }
+};
+
+export const SPELL_ELEMENT_THEMES = {
+  fogo:       { key: 'fogo',       label: 'Fogo',       color: '#f97316', glow: '#fb923c', fill: 'rgba(249, 115, 22, 0.24)', icon: '🔥' },
+  frio:       { key: 'frio',       label: 'Frio',       color: '#38bdf8', glow: '#bae6fd', fill: 'rgba(56, 189, 248, 0.24)', icon: '❄' },
+  eletrico:   { key: 'eletrico',   label: 'Elétrico',   color: '#facc15', glow: '#60a5fa', fill: 'rgba(250, 204, 21, 0.22)', icon: '⚡' },
+  acido:      { key: 'acido',      label: 'Ácido',      color: '#84cc16', glow: '#bef264', fill: 'rgba(132, 204, 22, 0.24)', icon: '🧪' },
+  veneno:     { key: 'veneno',     label: 'Veneno',     color: '#22c55e', glow: '#4ade80', fill: 'rgba(34, 197, 94, 0.24)',  icon: '☠' },
+  radiante:   { key: 'radiante',   label: 'Radiante',   color: '#fde047', glow: '#fef08a', fill: 'rgba(253, 224, 71, 0.22)', icon: '☀' },
+  necrotico:  { key: 'necrotico',  label: 'Necrótico',  color: '#a855f7', glow: '#c084fc', fill: 'rgba(168, 85, 247, 0.24)', icon: '💀' },
+  trovejante: { key: 'trovejante', label: 'Trovejante', color: '#6366f1', glow: '#a5b4fc', fill: 'rgba(99, 102, 241, 0.24)', icon: '💥' },
+  psiquico:   { key: 'psiquico',   label: 'Psíquico',   color: '#ec4899', glow: '#f9a8d4', fill: 'rgba(236, 72, 153, 0.22)', icon: '🧠' },
+  energia:    { key: 'energia',    label: 'Energia',    color: '#3b82f6', glow: '#93c5fd', fill: 'rgba(59, 130, 246, 0.24)', icon: '✦' },
+  cura:       { key: 'cura',       label: 'Cura',       color: '#10b981', glow: '#6ee7b7', fill: 'rgba(16, 185, 129, 0.24)', icon: '♥' },
+  fisico:     { key: 'fisico',     label: 'Físico',     color: '#94a3b8', glow: '#e2e8f0', fill: 'rgba(148, 163, 184, 0.24)', icon: '⚔' },
+  arcano:     { key: 'arcano',     label: 'Arcano',     color: '#8b5cf6', glow: '#c4b5fd', fill: 'rgba(139, 92, 246, 0.22)', icon: '✧' }
+};
+
+export function getSpellElementTheme(spell) {
+  if (!spell) return SPELL_ELEMENT_THEMES.arcano;
+  if (spell.action === 'heal') return SPELL_ELEMENT_THEMES.cura;
+  const txt = normStr((spell.damageType || '') + ' ' + (spell.name || '') + ' ' + (spell.summary || ''));
+  if (/fogo|chama|incend|meteoro/.test(txt)) return SPELL_ELEMENT_THEMES.fogo;
+  if (/frio|gelo|nevasca|congel/.test(txt)) return SPELL_ELEMENT_THEMES.frio;
+  if (/eletric|relampago|raio/.test(txt) && !/solar|lunar|enfraquec|adoec/.test(txt)) return SPELL_ELEMENT_THEMES.eletrico;
+  if (/acido/.test(txt)) return SPELL_ELEMENT_THEMES.acido;
+  if (/veneno|fetid|mortal/.test(txt)) return SPELL_ELEMENT_THEMES.veneno;
+  if (/radiant|solar|lunar|luz|sagrad|esperanca/.test(txt)) return SPELL_ELEMENT_THEMES.radiante;
+  if (/necrot|morte|hadar|escurid/.test(txt)) return SPELL_ELEMENT_THEMES.necrotico;
+  if (/trovej|despedac|silencio/.test(txt)) return SPELL_ELEMENT_THEMES.trovejante;
+  if (/psiquic|hipnot|medo|confus|sono|emoc/.test(txt)) return SPELL_ELEMENT_THEMES.psiquico;
+  if (/energia|forca|prisao|globo|antimagia|cabana/.test(txt)) return SPELL_ELEMENT_THEMES.energia;
+  if (/perfurant|cortant|contundent|espinh|lamina|vento|agua|tsunami|terremoto|teia|vinha/.test(txt)) {
+    return SPELL_ELEMENT_THEMES.fisico;
+  }
+  return SPELL_ELEMENT_THEMES.arcano;
+}
+
+function parseMetersNumber(raw) {
+  if (!raw) return 0;
+  const n = parseFloat(String(raw).replace(',', '.'));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function parseSpellRangeMeters(rangeStr) {
+  const s = normStr(rangeStr);
+  if (!s || s === 'pessoal') return 0;
+  if (s === 'toque') return 3;
+  if (s.includes('visao') || s.includes('ilimitado')) return 150;
+  const kmMatch = s.match(/(\d+(?:[.,]\d+)?)\s*km/);
+  if (kmMatch) return Math.min(300, parseMetersNumber(kmMatch[1]) * 1000);
+  const mMatch = s.match(/(\d+(?:[.,]\d+)?)\s*m/);
+  if (mMatch) return parseMetersNumber(mMatch[1]);
+  return 18;
+}
+
+function fmtAreaMeters(m) {
+  return String(Math.round(m * 10) / 10).replace('.', ',') + 'm';
+}
+
+/**
+ * Analisa se a magia afeta área e retorna a geometria exata em metros (D&D 5e).
+ */
+export function getSpellAreaSpec(spell, castLevel = null) {
+  if (!spell || AOE_EXCLUDED_IDS.has(spell.id)) return null;
+
+  const baseLvl = Number(spell.level) || 0;
+  const usedLvl = baseLvl === 0 ? 0 : Math.max(baseLvl, Math.min(9, Number(castLevel) || baseLvl));
+  const upDiff = Math.max(0, usedLvl - baseLvl);
+  const rangeStr = String(spell.range || '');
+  const rangeNorm = normStr(rangeStr);
+  const summaryNorm = normStr(spell.summary || '');
+  const rangeMeters = parseSpellRangeMeters(rangeStr);
+
+  let spec = null;
+
+  if (AOE_OVERRIDES[spell.id]) {
+    spec = { ...AOE_OVERRIDES[spell.id], rangeMeters };
+  } else {
+    // 1. Cone (ex.: "Cone de 18m")
+    const coneM = summaryNorm.match(/cone\s+de\s+(\d+(?:[.,]\d+)?)\s*m/);
+    if (coneM) {
+      spec = {
+        shape: 'cone',
+        length: parseMetersNumber(coneM[1]),
+        origin: 'self',
+        rangeMeters: 0,
+        excludeCaster: true
+      };
+    }
+
+    // 2. Linha (ex.: "Linha de 30m×1,5m")
+    if (!spec) {
+      const lineM = summaryNorm.match(/linha\s+de\s+(\d+(?:[.,]\d+)?)\s*m(?:\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*m)?/);
+      if (lineM) {
+        spec = {
+          shape: 'line',
+          length: parseMetersNumber(lineM[1]),
+          width: lineM[2] ? parseMetersNumber(lineM[2]) : 1.5,
+          origin: rangeNorm.startsWith('pessoal') ? 'self' : 'point',
+          rangeMeters,
+          excludeCaster: rangeNorm.startsWith('pessoal')
+        };
+      }
+    }
+
+    // 3. Cubo ou Quadrado (ex.: "Cubo de 6m", "Quadrado de 3m")
+    if (!spec) {
+      const cubeM = summaryNorm.match(/(?:cubo|quadrado)\s+de\s+(\d+(?:[.,]\d+)?)\s*m/);
+      if (cubeM) {
+        const isSelfEdge = rangeNorm.startsWith('pessoal');
+        spec = {
+          shape: 'cube',
+          size: parseMetersNumber(cubeM[1]),
+          origin: isSelfEdge ? 'self-edge' : 'point',
+          rangeMeters,
+          excludeCaster: isSelfEdge
+        };
+      }
+    }
+
+    // 4. Esfera / Cilindro / Raio / Domo / Aura / Nuvem
+    if (!spec) {
+      const radM =
+        summaryNorm.match(/(?:esfera|cilindro|domo|nuvem|tremor|area|glifo)(?:\s+[a-z]+){0,2}\s+de\s+(\d+(?:[.,]\d+)?)\s*m/) ||
+        summaryNorm.match(/(\d+(?:[.,]\d+)?)\s*m\s+de\s+raio/) ||
+        summaryNorm.match(/raio\s*(?:de\s*)?\(?(\d+(?:[.,]\d+)?)\s*m/);
+      if (radM) {
+        const isSelf = rangeNorm.startsWith('pessoal');
+        spec = {
+          shape: 'circle',
+          radius: parseMetersNumber(radM[1]),
+          origin: isSelf ? 'self' : 'point',
+          rangeMeters: isSelf ? 0 : rangeMeters,
+          excludeCaster: isSelf && spell.action === 'save'
+        };
+      }
+    }
+
+    // 5. Alcance "Pessoal (Xm)" com aura tática
+    if (!spec) {
+      const selfM = rangeNorm.match(/^pessoal\s*\((\d+(?:[.,]\d+)?)\s*m\)/);
+      if (selfM) {
+        spec = {
+          shape: 'circle',
+          radius: parseMetersNumber(selfM[1]),
+          origin: 'self',
+          rangeMeters: 0,
+          excludeCaster: spell.action === 'save'
+        };
+      }
+    }
+  }
+
+  if (!spec) return null;
+
+  // Escala de raio por círculo superior (ex.: "+6m raio/nv", "+1,5m raio/nv")
+  if (upDiff > 0 && spec.shape === 'circle' && spell.scale) {
+    const scaleRadM = normStr(spell.scale).match(/\+(\d+(?:[.,]\d+)?)\s*m\s*raio/);
+    if (scaleRadM) {
+      spec.radius += parseMetersNumber(scaleRadM[1]) * upDiff;
+    }
+  }
+
+  const theme = getSpellElementTheme(spell);
+  const shapeLabel =
+    spec.shape === 'circle'
+      ? (spec.origin === 'self' ? 'Aura ' : 'Esfera ') + fmtAreaMeters(spec.radius)
+      : spec.shape === 'cone'
+      ? 'Cone ' + fmtAreaMeters(spec.length)
+      : spec.shape === 'line'
+      ? (spec.origin === 'point' ? 'Muralha ' : 'Linha ') + fmtAreaMeters(spec.length)
+      : 'Cubo ' + fmtAreaMeters(spec.size);
+
+  return {
+    ...spec,
+    element: theme,
+    shapeLabel
+  };
+}
+
+function getAoePxPerMeter(scene) {
+  const cell = Math.max(24, Number(scene?.grid?.size) || 70);
+  const cellMeters = Math.max(0.25, Number(scene?.grid?.cellMeters) || 1.5);
+  return { cell, pxPerMeter: cell / cellMeters };
+}
+
+function normalizeAngleDiff(a) {
+  let r = a;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
+function distPointToSeg(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+export function findTokensInSpellArea(scene, spec, geom, casterPinId = null, role = state.role) {
+  if (!scene || !spec || !geom) return [];
+  const { cell, pxPerMeter } = getAoePxPerMeter(scene);
+  const pins = (scene.pins || []).filter((p) => p.type === 'npc' || p.type === 'player');
+  const hits = [];
+
+  for (const p of pins) {
+    if (role !== 'all' && isPinHiddenForRole(p, role)) continue;
+    if (spec.excludeCaster && casterPinId && p.id === casterPinId) continue;
+
+    const baseCells = AOE_TOKEN_BASE_CELLS[p.sizeKey] || 1.0;
+    const tokenR = cell * baseCells * 0.42;
+    let inside = false;
+
+    if (spec.shape === 'circle') {
+      const rPx = spec.radius * pxPerMeter;
+      inside = Math.hypot(p.x - geom.x, p.y - geom.y) <= rPx + tokenR;
+    } else if (spec.shape === 'cone') {
+      const lenPx = spec.length * pxPerMeter;
+      const dx = p.x - geom.x;
+      const dy = p.y - geom.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= lenPx + tokenR) {
+        if (dist <= tokenR * 0.65) {
+          inside = true;
+        } else {
+          const halfAng = Math.atan(0.5); // cone oficial 5e (53,13°)
+          const diff = Math.abs(normalizeAngleDiff(Math.atan2(dy, dx) - geom.angle));
+          const angPad = Math.asin(Math.min(1, tokenR / dist));
+          const forwardProj = dx * Math.cos(geom.angle) + dy * Math.sin(geom.angle);
+          inside = forwardProj >= -tokenR * 0.35 && diff <= halfAng + angPad;
+        }
+      }
+    } else if (spec.shape === 'line') {
+      const lenPx = spec.length * pxPerMeter;
+      const halfW = (spec.width * pxPerMeter) / 2;
+      const cos = Math.cos(geom.angle);
+      const sin = Math.sin(geom.angle);
+      let x1, y1, x2, y2;
+      if (spec.origin === 'point') {
+        x1 = geom.x - cos * (lenPx / 2);
+        y1 = geom.y - sin * (lenPx / 2);
+        x2 = geom.x + cos * (lenPx / 2);
+        y2 = geom.y + sin * (lenPx / 2);
+      } else {
+        x1 = geom.x;
+        y1 = geom.y;
+        x2 = geom.x + cos * lenPx;
+        y2 = geom.y + sin * lenPx;
+      }
+      inside = distPointToSeg(p.x, p.y, x1, y1, x2, y2) <= halfW + tokenR;
+    } else if (spec.shape === 'cube') {
+      const sizePx = spec.size * pxPerMeter;
+      const half = sizePx / 2;
+      const cos = Math.cos(geom.angle);
+      const sin = Math.sin(geom.angle);
+      const cx = spec.origin === 'self-edge' ? geom.x + cos * half : geom.x;
+      const cy = spec.origin === 'self-edge' ? geom.y + sin * half : geom.y;
+      const dx = p.x - cx;
+      const dy = p.y - cy;
+      const lx = dx * cos + dy * sin;
+      const ly = -dx * sin + dy * cos;
+      inside = Math.abs(lx) <= half + tokenR && Math.abs(ly) <= half + tokenR;
+    }
+
+    if (inside) hits.push(p);
+  }
+
+  return hits;
+}
+
+function ensureSpellAoeStyles() {
+  if (document.getElementById('vtt-spell-aoe-css')) return;
+  const st = document.createElement('style');
+  st.id = 'vtt-spell-aoe-css';
+  st.textContent = `
+    .spell-aoe-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 62px;
+      transform: translateX(-50%);
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      max-width: calc(100vw - 20px);
+      padding: 8px 12px;
+      border-radius: 14px;
+      border: 1.5px solid var(--aoe-color, var(--accent-bright));
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), 0 0 18px color-mix(in srgb, var(--aoe-color, #a855f7) 30%, transparent);
+    }
+    .spell-aoe-bar-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .spell-aoe-bar-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--text-strong);
+      white-space: nowrap;
+    }
+    .spell-aoe-elem-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #fff;
+      background: var(--aoe-color, #a855f7);
+    }
+    .spell-aoe-bar-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .spell-aoe-bar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .spcat-aoe-pill {
+      background: rgba(168, 85, 247, 0.16) !important;
+      border-color: rgba(168, 85, 247, 0.4) !important;
+    }
+    .chat-aoe-head-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.35);
+      border: 1px solid var(--border-subtle);
+      font-size: 11.5px;
+    }
+    .chat-aoe-targets-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .chat-aoe-target-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.28);
+      border: 1px solid var(--border-subtle);
+      font-size: 11.5px;
+    }
+    .chat-aoe-target-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+  `;
+  document.head.appendChild(st);
+}
+
+function getOrCreateSpellAoeBar() {
+  ensureSpellAoeStyles();
+  let el = document.getElementById('spell-aoe-bar');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'spell-aoe-bar';
+    el.className = 'spell-aoe-bar glass hidden';
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+function updateSpellAoeBar() {
+  const bar = document.getElementById('spell-aoe-bar');
+  if (!activeAoeAim) {
+    if (bar) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+    }
+    return;
+  }
+
+  const el = getOrCreateSpellAoeBar();
+  const scene = getSceneById(activeAoeAim.sceneId) || getActiveScene();
+  const hits = findTokensInSpellArea(
+    scene,
+    activeAoeAim.spec,
+    activeAoeAim.geom,
+    activeAoeAim.pin?.id || null,
+    state.role
+  );
+  activeAoeAim.visibleHits = hits;
+
+  const elem = activeAoeAim.spec.element;
+  const canRotate =
+    (activeAoeAim.spec.shape === 'line' || activeAoeAim.spec.shape === 'cube') &&
+    activeAoeAim.spec.origin === 'point';
+
+  const hintTxt =
+    activeAoeAim.spec.origin === 'self' && activeAoeAim.spec.shape === 'circle'
+      ? 'Centrada no conjurador'
+      : activeAoeAim.spec.origin === 'point'
+      ? 'Toque ou arraste no mapa para posicionar'
+      : 'Toque ou arraste no mapa para girar a direção';
+
+  const targetSummary =
+    hits.length === 0
+      ? 'Nenhum alvo na área'
+      : hits.length === 1
+      ? '1 alvo: ' + (hits[0].name || 'Criatura')
+      : hits.length + ' alvos: ' + hits.slice(0, 3).map((h) => h.name || 'Criatura').join(', ') + (hits.length > 3 ? '…' : '');
+
+  el.style.setProperty('--aoe-color', elem.color);
+  el.innerHTML =
+    '<div class="spell-aoe-bar-info">' +
+      '<div class="spell-aoe-bar-head">' +
+        '<span class="spell-aoe-elem-pill">' + elem.icon + ' ' + escHtml(elem.label) + '</span>' +
+        '<strong>' + escHtml(activeAoeAim.spell.name) + '</strong>' +
+        '<span class="mini-badge">' + escHtml(activeAoeAim.spec.shapeLabel) + '</span>' +
+      '</div>' +
+      '<span class="spell-aoe-bar-sub">' + escHtml(targetSummary) + ' • ' + hintTxt + '</span>' +
+    '</div>' +
+    '<div class="spell-aoe-bar-actions">' +
+      (canRotate
+        ? '<button type="button" class="btn btn-secondary btn-sm" id="aoe-btn-rot" title="Girar área em 15°">↻ 15°</button>'
+        : '') +
+      '<button type="button" class="btn btn-primary btn-sm" id="aoe-btn-cast">' +
+        SVG_CAST + '<span>Lançar Magia</span>' +
+      '</button>' +
+      '<button type="button" class="btn btn-danger-ghost btn-sm" id="aoe-btn-cancel">Cancelar</button>' +
+    '</div>';
+
+  el.classList.remove('hidden');
+
+  const rotBtn = el.querySelector('#aoe-btn-rot');
+  if (rotBtn) {
+    rotBtn.onclick = () => {
+      if (!activeAoeAim) return;
+      activeAoeAim.geom.angle = (activeAoeAim.geom.angle + Math.PI / 12) % (Math.PI * 2);
+      updateSpellAoeBar();
+      activeAoeAim.board?.requestRender();
+    };
+  }
+
+  el.querySelector('#aoe-btn-cancel').onclick = () => {
+    cancelSpellAreaTargeting();
+    showToast('Mira da magia cancelada.');
+  };
+
+  el.querySelector('#aoe-btn-cast').onclick = () => {
+    confirmSpellAreaCast();
+  };
+}
+
+let aoeKeyBound = false;
+function ensureAoeKeyBound() {
+  if (aoeKeyBound) return;
+  aoeKeyBound = true;
+  window.addEventListener('keydown', (e) => {
+    if (!activeAoeAim) return;
+    if (e.key === 'Escape') {
+      cancelSpellAreaTargeting();
+      showToast('Mira da magia cancelada.');
+    } else if (e.key === 'Enter') {
+      const tag = document.activeElement?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        e.preventDefault();
+        confirmSpellAreaCast();
+      }
+    } else if (e.key === 'r' || e.key === 'R') {
+      const tag = document.activeElement?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        activeAoeAim.geom.angle = (activeAoeAim.geom.angle + Math.PI / 12) % (Math.PI * 2);
+        updateSpellAoeBar();
+        activeAoeAim.board?.requestRender();
+      }
+    }
+  });
+}
+
+export function isSpellAreaTargeting() {
+  return Boolean(activeAoeAim);
+}
+
+export function cancelSpellAreaTargeting() {
+  const b = activeAoeAim?.board || boundSpellsBoard;
+  activeAoeAim = null;
+  if (b?.canvas) b.canvas.classList.remove('placing-pin');
+  updateSpellAoeBar();
+  if (b) b.requestRender();
+}
+
+export function triggerRemoteSpellAoeFx(fx) {
+  if (!fx || !fx.sceneId || !fx.spec || !fx.geom) return;
+  activeAoeBlasts.push({
+    sceneId: fx.sceneId,
+    spec: fx.spec,
+    geom: fx.geom,
+    element: SPELL_ELEMENT_THEMES[fx.elementKey] || fx.spec.element || SPELL_ELEMENT_THEMES.arcano,
+    spellName: fx.spellName || 'Magia',
+    startedAt: performance.now(),
+    duration: 1500
+  });
+  if (boundSpellsBoard) boundSpellsBoard.requestRender();
+}
+
+export function startSpellAreaTargeting({
+  spell,
+  areaSpec,
+  pin = null,
+  sceneId = null,
+  board = null,
+  castLevel = null,
+  advMode = 'normal',
+  secret = false,
+  spendSlot = true,
+  onSlotSpent = null
+}) {
+  const b = board || boundSpellsBoard;
+  const scene = getSceneById(sceneId) || getActiveScene();
+  if (!spell || !areaSpec || !b || !scene) return false;
+
+  const { cell, pxPerMeter } = getAoePxPerMeter(scene);
+  const casterLive = pin?.id ? (scene.pins || []).find((p) => p.id === pin.id) || pin : null;
+  const aimedTarget = getCombatTarget();
+  const aimedPin =
+    aimedTarget && aimedTarget.sceneId === scene.id && aimedTarget.pin ? aimedTarget.pin : null;
+
+  let initX;
+  let initY;
+  let initAngle = casterLive ? (AOE_FACING_RAD[casterLive.facing] ?? 0) : 0;
+
+  if (areaSpec.origin === 'self' || areaSpec.origin === 'self-edge') {
+    if (casterLive) {
+      initX = casterLive.x;
+      initY = casterLive.y;
+      if (aimedPin && aimedPin.id !== casterLive.id) {
+        initAngle = Math.atan2(aimedPin.y - casterLive.y, aimedPin.x - casterLive.x);
+      }
+    } else {
+      const center = b.screenToWorld(b.viewW / 2, b.viewH / 2);
+      initX = Math.max(0, Math.min(scene.width, center.x));
+      initY = Math.max(0, Math.min(scene.height, center.y));
+    }
+  } else {
+    const maxRangePx = areaSpec.rangeMeters > 0 ? areaSpec.rangeMeters * pxPerMeter : Infinity;
+    if (aimedPin) {
+      initX = aimedPin.x;
+      initY = aimedPin.y;
+    } else if (casterLive) {
+      const step = Math.min(maxRangePx * 0.55, cell * 3);
+      initX = casterLive.x + Math.cos(initAngle) * step;
+      initY = casterLive.y + Math.sin(initAngle) * step;
+    } else {
+      const center = b.screenToWorld(b.viewW / 2, b.viewH / 2);
+      initX = center.x;
+      initY = center.y;
+    }
+
+    if (casterLive && Number.isFinite(maxRangePx)) {
+      const dx = initX - casterLive.x;
+      const dy = initY - casterLive.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxRangePx && dist > 0.01) {
+        initX = casterLive.x + (dx / dist) * maxRangePx;
+        initY = casterLive.y + (dy / dist) * maxRangePx;
+      }
+    }
+    initX = Math.max(0, Math.min(scene.width, initX));
+    initY = Math.max(0, Math.min(scene.height, initY));
+    initAngle = 0;
+  }
+
+  // Minimiza janelas abertas para liberar o mapa durante a mira (principalmente no celular/tablet)
+  const hubEl = document.getElementById('player-hub-popup');
+  if (hubEl && !hubEl.classList.contains('hidden')) hubEl.classList.add('minimized');
+  const catEl = document.getElementById('spell-catalog-popup');
+  if (catEl && !catEl.classList.contains('hidden')) catEl.classList.add('minimized');
+
+  b.setPlacementMode?.(null);
+  b.canvas.classList.add('placing-pin');
+
+  activeAoeAim = {
+    spell,
+    spec: areaSpec,
+    pin: casterLive || pin,
+    sceneId: scene.id,
+    board: b,
+    castLevel,
+    advMode,
+    secret,
+    spendSlot,
+    onSlotSpent,
+    pointerId: null,
+    geom: { x: initX, y: initY, angle: initAngle },
+    visibleHits: []
+  };
+
+  ensureAoeKeyBound();
+  updateSpellAoeBar();
+  b.requestRender();
+  showToast('Posicione a área de "' + spell.name + '" no mapa e clique em Lançar Magia.');
+  return true;
+}
+
+function updateAoeAimFromWorld(worldPos) {
+  if (!activeAoeAim || !worldPos) return;
+  const scene = getSceneById(activeAoeAim.sceneId) || getActiveScene();
+  if (!scene) return;
+  const { pxPerMeter } = getAoePxPerMeter(scene);
+  const spec = activeAoeAim.spec;
+  const caster = activeAoeAim.pin?.id
+    ? (scene.pins || []).find((p) => p.id === activeAoeAim.pin.id) || activeAoeAim.pin
+    : null;
+
+  const wx = Math.max(0, Math.min(scene.width, worldPos.x));
+  const wy = Math.max(0, Math.min(scene.height, worldPos.y));
+
+  if (spec.origin === 'self' || spec.origin === 'self-edge') {
+    if (caster) {
+      activeAoeAim.geom.x = caster.x;
+      activeAoeAim.geom.y = caster.y;
+    }
+    if (spec.shape !== 'circle') {
+      const dx = wx - activeAoeAim.geom.x;
+      const dy = wy - activeAoeAim.geom.y;
+      if (Math.hypot(dx, dy) > 4) {
+        activeAoeAim.geom.angle = Math.atan2(dy, dx);
+      }
+    }
+  } else {
+    let tx = wx;
+    let ty = wy;
+    if (caster && spec.rangeMeters > 0) {
+      const maxPx = spec.rangeMeters * pxPerMeter;
+      const dx = tx - caster.x;
+      const dy = ty - caster.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxPx && dist > 0.01) {
+        tx = caster.x + (dx / dist) * maxPx;
+        ty = caster.y + (dy / dist) * maxPx;
+      }
+    }
+    activeAoeAim.geom.x = Math.max(0, Math.min(scene.width, tx));
+    activeAoeAim.geom.y = Math.max(0, Math.min(scene.height, ty));
+  }
+
+  updateSpellAoeBar();
+  activeAoeAim.board?.requestRender();
+}
+
+function confirmSpellAreaCast() {
+  if (!activeAoeAim) return;
+  const aim = activeAoeAim;
+  const scene = getSceneById(aim.sceneId) || getActiveScene();
+  const targets = findTokensInSpellArea(scene, aim.spec, aim.geom, aim.pin?.id || null, state.role);
+  const geomCopy = { ...aim.geom };
+  const specCopy = { ...aim.spec };
+
+  cancelSpellAreaTargeting();
+
+  castSpellFromData(aim.spell, {
+    pin: aim.pin,
+    sceneId: aim.sceneId,
+    board: aim.board,
+    castLevel: aim.castLevel,
+    advMode: aim.advMode,
+    secret: aim.secret,
+    spendSlot: aim.spendSlot,
+    onSlotSpent: aim.onSlotSpent,
+    skipAreaAim: true,
+    aoeData: {
+      spec: specCopy,
+      geom: geomCopy,
+      targets
+    }
+  });
+}
+
+export function handleSpellAoePointerDown(e, worldPos, board) {
+  if (!activeAoeAim) return false;
+  if (board?.activePointers && board.activePointers.size > 0) return false;
+  const scene = getActiveScene();
+  if (!scene || activeAoeAim.sceneId !== scene.id) {
+    cancelSpellAreaTargeting();
+    return false;
+  }
+  activeAoeAim.pointerId = e.pointerId;
+  board?.canvas?.setPointerCapture?.(e.pointerId);
+  updateAoeAimFromWorld(worldPos);
+  return true;
+}
+
+export function handleSpellAoePointerMove(e, worldPos, _board) {
+  if (!activeAoeAim) return false;
+  if (activeAoeAim.pointerId === e.pointerId) {
+    updateAoeAimFromWorld(worldPos);
+    return true;
+  }
+  // No mouse sem clicar, acompanha suavemente se for cone/linha/esfera
+  if (e.pointerType === 'mouse' && activeAoeAim.pointerId === null) {
+    updateAoeAimFromWorld(worldPos);
+  }
+  return false;
+}
+
+export function handleSpellAoePointerUp(e, worldPos, board) {
+  if (!activeAoeAim) return false;
+  if (activeAoeAim.pointerId !== e.pointerId) return false;
+  updateAoeAimFromWorld(worldPos);
+  activeAoeAim.pointerId = null;
+  board?.canvas?.releasePointerCapture?.(e.pointerId);
+  return true;
+}
+
+export function hasActiveSpellAoeVisuals(scene) {
+  if (activeAoeAim && (!scene || activeAoeAim.sceneId === scene.id)) return true;
+  return activeAoeBlasts.some((b) => !scene || b.sceneId === scene.id);
+}
+
+function traceSpellAreaPath(ctx, spec, geom, pxPerMeter) {
+  ctx.beginPath();
+  if (spec.shape === 'circle') {
+    const r = spec.radius * pxPerMeter;
+    ctx.arc(geom.x, geom.y, r, 0, Math.PI * 2);
+  } else if (spec.shape === 'cone') {
+    const len = spec.length * pxPerMeter;
+    const halfAng = Math.atan(0.5);
+    ctx.moveTo(geom.x, geom.y);
+    ctx.arc(geom.x, geom.y, len, geom.angle - halfAng, geom.angle + halfAng);
+    ctx.closePath();
+  } else if (spec.shape === 'line') {
+    const len = spec.length * pxPerMeter;
+    const halfW = (spec.width * pxPerMeter) / 2;
+    ctx.save();
+    ctx.translate(geom.x, geom.y);
+    ctx.rotate(geom.angle);
+    if (spec.origin === 'point') {
+      ctx.rect(-len / 2, -halfW, len, halfW * 2);
+    } else {
+      ctx.rect(0, -halfW, len, halfW * 2);
+    }
+    ctx.restore();
+  } else if (spec.shape === 'cube') {
+    const size = spec.size * pxPerMeter;
+    const half = size / 2;
+    ctx.save();
+    ctx.translate(geom.x, geom.y);
+    ctx.rotate(geom.angle);
+    if (spec.origin === 'self-edge') {
+      ctx.rect(0, -half, size, size);
+    } else {
+      ctx.rect(-half, -half, size, size);
+    }
+    ctx.restore();
+  }
+}
+
+export function drawSpellAreaOverlay(ctx, board, scene, nowMs = performance.now()) {
+  if (!ctx || !scene || !board) return;
+  const { cell, pxPerMeter } = getAoePxPerMeter(scene);
+  const invZ = 1 / Math.max(0.25, board.camera?.zoom || 1);
+  const t = nowMs / 1000;
+
+  // 1. Explosões / Pulsos de magias recém-lançadas
+  for (let i = activeAoeBlasts.length - 1; i >= 0; i--) {
+    const b = activeAoeBlasts[i];
+    const elapsed = nowMs - b.startedAt;
+    if (elapsed >= b.duration) {
+      activeAoeBlasts.splice(i, 1);
+      continue;
+    }
+    if (b.sceneId !== scene.id) continue;
+
+    const prog = elapsed / b.duration;
+    const fade = 1 - prog;
+    const elem = b.element || SPELL_ELEMENT_THEMES.arcano;
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, fade * 1.25);
+    traceSpellAreaPath(ctx, b.spec, b.geom, pxPerMeter);
+    ctx.fillStyle = elem.fill;
+    ctx.fill();
+    ctx.lineWidth = Math.max(2, (4.5 - prog * 2.5) * invZ);
+    ctx.strokeStyle = elem.color;
+    ctx.shadowColor = elem.glow;
+    ctx.shadowBlur = 18 * invZ;
+    ctx.stroke();
+
+    if (b.spec.shape === 'circle') {
+      const r = b.spec.radius * pxPerMeter * (0.35 + prog * 0.72);
+      ctx.beginPath();
+      ctx.arc(b.geom.x, b.geom.y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = elem.glow;
+      ctx.lineWidth = Math.max(1.4, 2.6 * invZ);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 2. Mira interativa ativa antes de lançar
+  if (!activeAoeAim || activeAoeAim.sceneId !== scene.id) return;
+
+  const spec = activeAoeAim.spec;
+  const geom = activeAoeAim.geom;
+  const elem = spec.element || SPELL_ELEMENT_THEMES.arcano;
+  const caster = activeAoeAim.pin?.id
+    ? (scene.pins || []).find((p) => p.id === activeAoeAim.pin.id) || activeAoeAim.pin
+    : null;
+
+  // Atualiza origem presa ao conjurador se o token se moveu
+  if (caster && (spec.origin === 'self' || spec.origin === 'self-edge')) {
+    geom.x = caster.x;
+    geom.y = caster.y;
+  }
+
+  // 2A. Limite de alcance ao redor do conjurador
+  if (caster && spec.origin === 'point' && spec.rangeMeters > 0) {
+    const rangePx = spec.rangeMeters * pxPerMeter;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(caster.x, caster.y, rangePx, 0, Math.PI * 2);
+    ctx.setLineDash([8 * invZ, 6 * invZ]);
+    ctx.strokeStyle = elem.color;
+    ctx.globalAlpha = 0.32;
+    ctx.lineWidth = Math.max(1.1, 1.5 * invZ);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2B. Molde colorido da área da magia
+  const pulse = 0.88 + 0.12 * Math.sin(t * 5.2);
+  ctx.save();
+  traceSpellAreaPath(ctx, spec, geom, pxPerMeter);
+  ctx.fillStyle = elem.fill;
+  ctx.globalAlpha = pulse;
+  ctx.fill();
+
+  ctx.globalAlpha = 0.95;
+  ctx.strokeStyle = elem.color;
+  ctx.lineWidth = Math.max(1.8, 2.4 * invZ);
+  ctx.setLineDash([8 * invZ, 5 * invZ]);
+  ctx.lineDashOffset = -t * 28 * invZ;
+  ctx.shadowColor = elem.glow;
+  ctx.shadowBlur = 12 * invZ;
+  ctx.stroke();
+  ctx.restore();
+
+  // Ponto central / origem da área
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(geom.x, geom.y, Math.max(4, 5.2 * invZ), 0, Math.PI * 2);
+  ctx.fillStyle = elem.glow;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.2, 1.6 * invZ);
+  ctx.strokeStyle = '#0f172a';
+  ctx.stroke();
+  ctx.restore();
+
+  // 2C. Anéis pulsantes destacando cada token visível dentro da área
+  const hits = findTokensInSpellArea(scene, spec, geom, caster?.id || null, state.role);
+  for (const hp of hits) {
+    const baseCells = AOE_TOKEN_BASE_CELLS[hp.sizeKey] || 1.0;
+    const rr = cell * baseCells * 0.56 * (1 + 0.06 * Math.sin(t * 7));
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(hp.x, hp.y, rr, 0, Math.PI * 2);
+    ctx.strokeStyle = elem.glow;
+    ctx.lineWidth = Math.max(2, 2.8 * invZ);
+    ctx.shadowColor = elem.color;
+    ctx.shadowBlur = 10 * invZ;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 export function castSpellFromData(spell, {
   pin = null,
   sceneId = null,
   castLevel = null,
   advMode = 'normal',
   secret = false,
+    board = null,
   spendSlot = true,
-  onSlotSpent = null
+  onSlotSpent = null,
+  skipAreaAim = false,
+  aoeData = null
 } = {}) {
   if (!spell) return false;
   const stats = getCasterSpellStats(pin);
@@ -617,6 +1571,40 @@ export function castSpellFromData(spell, {
   const color = pin?.color || '#a855f7';
   const baseLvl = Number(spell.level) || 0;
   let usedLvl = baseLvl === 0 ? 0 : Math.max(baseLvl, Math.min(9, Number(castLevel) || baseLvl));
+
+  const activeScene = getActiveScene();
+  const liveBoard = board || boundSpellsBoard;
+
+  // Se for magia de área e ainda não montou a área no mapa, entra no modo de mira antes de gastar espaço
+  if (!skipAreaAim && !aoeData && liveBoard && activeScene) {
+    const areaSpec = getSpellAreaSpec(spell, usedLvl);
+    if (areaSpec) {
+      if (spendSlot && pin && usedLvl > 0 && isPinSpellcaster(pin)) {
+        const slotCheck = getPinCircleSlotStatus(pin, usedLvl);
+        if (slotCheck.tracked && (slotCheck.max <= 0 || slotCheck.remaining <= 0)) {
+          showToast(
+            slotCheck.max <= 0
+              ? 'O ' + usedLvl + 'º círculo ainda não está liberado.'
+              : 'Sem espaços disponíveis no ' + usedLvl + 'º círculo!',
+            'error'
+          );
+          return false;
+        }
+      }
+      return startSpellAreaTargeting({
+        spell,
+        areaSpec,
+        pin,
+        sceneId: sceneId || activeScene.id,
+        board: liveBoard,
+        castLevel: usedLvl,
+        advMode,
+        secret,
+        spendSlot,
+        onSlotSpent
+      });
+    }
+  }
 
   let slotRes = { ok: true, spent: false };
   if (spendSlot && pin && usedLvl > 0 && isPinSpellcaster(pin)) {
@@ -641,7 +1629,6 @@ export function castSpellFromData(spell, {
     : '';
 
   const { formula, extraNote } = computeScaledSpellFormula(spell, usedLvl, stats);
-  const activeScene = getActiveScene();
   const targetInfo = getCombatTarget();
   const aimedPin =
     targetInfo && activeScene && targetInfo.sceneId === activeScene.id && targetInfo.pin
@@ -659,10 +1646,98 @@ export function castSpellFromData(spell, {
     spell.duration
   ].filter(Boolean).join(' • ');
 
-    // Se a magia emite luz (Luz, Luz do Dia, Chama Contínua, Fogo das Fadas, etc.), acende no motor de iluminação
+  // Se a magia emite luz (Luz, Luz do Dia, Chama Contínua, Fogo das Fadas, etc.), acende no motor de iluminação
   const lightTargetPin = aimedPin || pin;
   if (lightTargetPin && targetSceneId && getSpellLightConfig(spell)) {
     applySpellLightIfNeeded(spell, lightTargetPin, targetSceneId);
+  }
+
+  // 0. MAGIA EM ÁREA CONFIRMADA ("Lançar Magia") — afeta todos os tokens na área + pulso visual online
+  if (aoeData && aoeData.spec && aoeData.geom) {
+    const elem = aoeData.spec.element || getSpellElementTheme(spell);
+    const fxPayload = {
+      sceneId: targetSceneId || activeScene?.id,
+      spellId: spell.id,
+      spellName: spellTitle,
+      casterPinId: pin?.id || null,
+      elementKey: elem.key,
+      spec: {
+        shape: aoeData.spec.shape,
+        radius: aoeData.spec.radius,
+        length: aoeData.spec.length,
+        width: aoeData.spec.width,
+        size: aoeData.spec.size,
+        origin: aoeData.spec.origin,
+        excludeCaster: Boolean(aoeData.spec.excludeCaster),
+        shapeLabel: aoeData.spec.shapeLabel
+      },
+      geom: aoeData.geom
+    };
+
+    triggerRemoteSpellAoeFx(fxPayload);
+
+    const aoeTargets = Array.isArray(aoeData.targets) ? aoeData.targets : [];
+    const isHeal = spell.action === 'heal';
+    const isSave = spell.action === 'save' && Boolean(spell.save);
+    const isTemp = TEMP_HP_AUTO_SPELLS.has(spell.id) || /pv\s*temp/i.test(spell.damageType || '');
+    const isAutoDmg = spell.action === 'auto' && !isTemp && !NON_DAMAGE_AUTO_SPELLS.has(spell.id);
+    const aoeMode = isSave ? 'save' : isHeal ? 'heal' : isAutoDmg ? 'auto_damage' : 'util';
+    const saveEffect = isSave ? getSpellSaveDamageRule(spell) : 'none';
+    const headBits = [aoeData.spec.shapeLabel, saveNote, spell.damageType, extraNote].filter(Boolean).join(' • ');
+
+    const entry = castAreaSpellToChat({
+      speaker,
+      color: elem.color || color,
+      casterPinId: pin?.id || null,
+      label: spellTitle + (headBits ? ' (' + headBits + ')' : ''),
+      spellName: spellTitle,
+      mode: aoeMode,
+      formula,
+      damageType: spell.damageType || elem.label,
+      saveAbility: spell.save || '',
+      saveDc: stats.saveDc,
+      saveEffect,
+      isTempHp: isTemp,
+      isMaxHpBoost: /pv\s*m[áa]x/i.test(spell.damageType || ''),
+      description: spell.summary || '',
+      metaText: descMeta,
+      targets: aoeTargets,
+      targetSceneId: targetSceneId || activeScene?.id,
+      aoeMeta: {
+        shapeLabel: aoeData.spec.shapeLabel,
+        elementLabel: elem.label,
+        elementIcon: elem.icon,
+        elementColor: elem.color
+      },
+      secret
+    });
+
+    window.dispatchEvent(
+      new CustomEvent('vtt:spell-aoe-cast', {
+        detail: {
+          ...fxPayload,
+          entryId: entry?.id || null,
+          damageTotal: entry?.total || 0,
+          damageType: spell.damageType || elem.label,
+          saveAbility: spell.save || '',
+          saveDc: stats.saveDc,
+          secret: Boolean(secret && state.role === 'gm')
+        }
+      })
+    );
+
+    showToast(
+      spellTitle +
+        ' lançada (' +
+        aoeData.spec.shapeLabel +
+        ' • ' +
+        (aoeTargets.length === 0
+          ? 'nenhum alvo visível'
+          : aoeTargets.length + (aoeTargets.length === 1 ? ' alvo' : ' alvos')) +
+        ')!' +
+        slotToastSuffix
+    );
+    return true;
   }
 
   // 1. ATAQUE MÁGICO (atk) — integrado à Mira, CA, Crítico 2×, Dano Manual e Save secundário
@@ -837,6 +1912,13 @@ function addSpellToPinGrimoire(pin, sceneId, spellId) {
 // SIDEBAR ESQUERDA DO MESTRE
 // ========================================================
 export function bindSpellsSidebar(board) {
+  boundSpellsBoard = board;
+  if (!window.__vttSpellAoeNetBound) {
+    window.__vttSpellAoeNetBound = true;
+    window.addEventListener('vtt:remote-spell-aoe-fx', (ev) => {
+      triggerRemoteSpellAoeFx(ev.detail);
+    });
+  }
   const sec = document.getElementById('sidebar-spells-section');
   if (!sec) return;
 
@@ -1203,7 +2285,7 @@ export function openSpellCatalogModal({
         ? Math.max(sp.level, Math.min(9, Number(selectedCastLevels.get(sp.id)) || sp.level))
         : sp.level;
       const actionTag = buildActionTag(sp, chosenLevel);
-
+      const areaSpecCard = getSpellAreaSpec(sp, chosenLevel);
       let upcastSelectHtml = '';
       if (canUpcast) {
         const opts = [];
@@ -1235,7 +2317,12 @@ export function openSpellCatalogModal({
             '</div>' +
             '<div class="spcat-stats-row">' +
               '<span class="cat-stat-pill">' + escHtml(sp.school) + '</span>' +
-              '<span class="cat-stat-pill spcat-act-pill is-' + escHtml(sp.action) + '">' + escHtml(actionTag) + '</span>' +
+                            '<span class="cat-stat-pill spcat-act-pill is-' + escHtml(sp.action) + '">' + escHtml(actionTag) + '</span>' +
+              (areaSpecCard
+                ? '<span class="cat-stat-pill spcat-aoe-pill" style="color:' + areaSpecCard.element.color + '">' +
+                    areaSpecCard.element.icon + ' ' + escHtml(areaSpecCard.shapeLabel) +
+                  '</span>'
+                : '') +
               '<span class="cat-stat-pill">' + escHtml(sp.castingTime) + ' • ' + escHtml(sp.range) + ' • ' + escHtml(sp.duration) + '</span>' +
             '</div>' +
           '</div>' +
