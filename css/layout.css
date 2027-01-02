@@ -7,7 +7,7 @@ body {
 
 /* Visibilidade por papel */
 body[data-role="player"] .gm-only,
-body[data-role="player"] #btn-toggle-sidebar {
+#btn-toggle-sidebar {
   display: none !important;
 }
 
@@ -1086,5 +1086,61 @@ body .sidebar .hint-text {
 body .sidebar .place-hint {
   font-size: 10.5px !important;
   padding: 5px 7px !important;
+}
+body .sidebar.collapsed {
+  transform: translateX(calc(-100% - 8px)) !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Botão recolhível lateral esquerdo (Mestre e Jogador — mesmo padrão da barra direita) */
+.sidebar-edge-toggle {
+  position: fixed;
+  top: 50%;
+  left: 0;
+  transform: translate3d(219px, -50%, 0);
+  width: 34px;
+  min-height: 66px;
+  padding: 10px 4px;
+  border-radius: 0 12px 12px 0;
+  border-left: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--text-strong);
+  cursor: pointer;
+  z-index: 26;
+  box-shadow: var(--shadow-rect, 0 8px 24px rgba(0, 0, 0, 0.28));
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.16s ease,
+    border-color 0.16s ease,
+    background 0.16s ease;
+}
+
+.sidebar-edge-toggle:hover {
+  color: var(--accent-bright);
+  border-color: var(--border-strong);
+}
+
+.sidebar-edge-toggle.is-collapsed {
+  transform: translate3d(0, -50%, 0);
+}
+
+.sidebar-edge-toggle .sidebar-edge-icon,
+.sidebar-edge-toggle .sidebar-edge-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.sidebar-edge-toggle .sidebar-edge-arrow {
+  color: var(--text-muted);
+}
+
+.sidebar-edge-toggle:hover .sidebar-edge-arrow {
+  color: var(--accent-bright);
 }
 /* FIM DO LAYOUT.CSS */
