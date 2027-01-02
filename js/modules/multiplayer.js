@@ -24,7 +24,9 @@ import {
   removeDroppedLight,
   addSpellZone,
   removeSpellZone,
-  removeConcentrationZonesForCaster
+  removeConcentrationZonesForCaster,
+  addItemPin,
+  lootFromItemPin
 } from '../core/state.js';
 import { getMediaRecord, saveMediaRecord } from '../core/storage.js';
 import { showToast } from './ui.js';
@@ -1128,7 +1130,94 @@ function handleHostIncoming(conn, msg) {
     return;
   }
 
-      if (msg.type === 'GUEST_SPELL_ZONE' && msg.sceneId && msg.action) {
+        if (msg.type === 'GUEST_DROP_ITEM' && msg.sceneId && msg.pin?.id) {
+    const sc = getSceneById(msg.sceneId);
+    if (!sc) return;
+    net.isApplyingRemote = true;
+    try {
+      addItemPin(sc.id, { ...msg.pin, hidden: false });
+    } finally {
+      net.isApplyingRemote = false;
+    }
+    showToast(`Item solto no mapa: "${msg.pin.name || 'Item'}"`);
+    window.dispatchEvent(new CustomEvent('vtt:force-save'));
+    window.dispatchEvent(new CustomEvent('vtt:remote-sync'));
+    scheduleHostStateBroadcast();
+    if (net.board) net.board.requestRender();
+    return;
+  }
+
+  if (msg.type === 'GUEST_DROP_DOC' && msg.sceneId && msg.pin?.id) {
+    const sc = getSceneById(msg.sceneId);
+    if (!sc) return;
+    net.isApplyingRemote = true;
+    try {
+      const existing = (sc.pins || []).find((p) => p.id === msg.pin.id && p.type === 'document');
+      if (existing) {
+        updatePin(sc.id, existing.id, {
+          x: msg.pin.x,
+          y: msg.pin.y,
+          collected: false,
+          hidden: false,
+          hideAfterCollect: true
+        });
+      } else {
+        if (!Array.isArray(sc.pins)) sc.pins = [];
+        sc.pins.push({
+          ...msg.pin,
+          type: 'document',
+          collected: false,
+          hidden: false,
+          hideAfterCollect: true
+        });
+        updatePin(sc.id, msg.pin.id, {});
+      }
+    } finally {
+      net.isApplyingRemote = false;
+    }
+    showToast(`Documento solto no mapa: "${msg.pin.name || 'Documento'}"`);
+    window.dispatchEvent(new CustomEvent('vtt:force-save'));
+    window.dispatchEvent(new CustomEvent('vtt:remote-sync'));
+    scheduleHostStateBroadcast();
+    if (net.board) net.board.requestRender();
+    return;
+  }
+
+  if (msg.type === 'GUEST_LOOT_ITEM' && msg.sceneId && msg.itemPinId && msg.receiverPinId) {
+    let res;
+    net.isApplyingRemote = true;
+    try {
+      res = lootFromItemPin(msg.sceneId, msg.itemPinId, {
+        receiverPinId: msg.receiverPinId,
+        itemIds: msg.itemIds ?? null,
+        takeCoins: Boolean(msg.takeCoins)
+      });
+    } finally {
+      net.isApplyingRemote = false;
+    }
+
+    safeSend(conn, {
+      type: 'LOOT_RESULT',
+      reqId: msg.reqId || null,
+      sceneId: msg.sceneId,
+      ...res
+    });
+
+    if (res.ok) {
+      const summary = (res.takenItems || []).map((it) => it.name).join(', ');
+      showToast(`${res.receiverName || 'Jogador'} coletou ${summary || 'moedas'} do mapa!`);
+      window.dispatchEvent(
+        new CustomEvent('vtt:bag-updated', { detail: { sceneId: msg.sceneId, pinId: msg.receiverPinId } })
+      );
+      window.dispatchEvent(new CustomEvent('vtt:force-save'));
+      window.dispatchEvent(new CustomEvent('vtt:remote-sync'));
+      scheduleHostStateBroadcast();
+      if (net.board) net.board.requestRender();
+    }
+    return;
+  }
+
+  if (msg.type === 'GUEST_SPELL_ZONE' && msg.sceneId && msg.action) {
     const sc = getSceneById(msg.sceneId);
     if (!sc) return;
     net.isApplyingRemote = true;
@@ -1544,6 +1633,44 @@ async function handleGuestIncoming(msg) {
     if (msg.target) state.targets[msg.sourceKey] = msg.target;
     else delete state.targets[msg.sourceKey];
     if (net.board) net.board.requestRender();
+    return;
+  }
+
+    if (msg.type === 'LOOT_RESULT') {
+    if (msg.ok && msg.sceneId && msg.receiverPinId) {
+      const sc = getSceneById(msg.sceneId);
+      const receiver = sc?.pins?.find((p) => p.id === msg.receiverPinId);
+      const itemPin = sc?.pins?.find((p) => p.id === msg.itemPinId && p.type === 'item');
+      net.isApplyingRemote = true;
+      try {
+        if (receiver) {
+          if (!receiver.bag) receiver.bag = { coins: { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 }, items: [] };
+          if (!receiver.bag.coins) receiver.bag.coins = { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 };
+          if (!Array.isArray(receiver.bag.items)) receiver.bag.items = [];
+          for (const it of msg.takenItems || []) {
+            if (!receiver.bag.items.some((x) => x.id === it.id)) {
+              receiver.bag.items.push(it);
+            }
+          }
+          if (msg.takenCoins) {
+            for (const k of ['cp', 'sp', 'ep', 'gp', 'pp']) {
+              receiver.bag.coins[k] = (Number(receiver.bag.coins[k]) || 0) + (Number(msg.takenCoins[k]) || 0);
+            }
+          }
+          updatePin(sc.id, receiver.id, {});
+        }
+        if (itemPin && msg.pinRemoved) {
+          sc.pins = sc.pins.filter((p) => p.id !== itemPin.id);
+        }
+      } finally {
+        net.isApplyingRemote = false;
+      }
+      window.dispatchEvent(
+        new CustomEvent('vtt:bag-updated', { detail: { sceneId: msg.sceneId, pinId: msg.receiverPinId } })
+      );
+      window.dispatchEvent(new CustomEvent('vtt:remote-sync'));
+    }
+    window.dispatchEvent(new CustomEvent('vtt:item-pin-loot-response', { detail: msg }));
     return;
   }
 
@@ -2551,6 +2678,51 @@ export function initMultiplayer(board) {
     } else if (net.mode === 'host' && !d.secret) {
       broadcastFromHost({ type: 'SPELL_AOE_FX', ...d });
     }
+  });
+
+  // Drop de item da mochila no mapa (Jogador -> Mestre)
+  window.addEventListener('vtt:item-pin-drop', (ev) => {
+    if (net.status !== 'online' || net.mode !== 'guest' || !net.hostConn?.open) return;
+    const d = ev.detail || {};
+    if (!d.sceneId || !d.pin?.id) return;
+    if (Array.isArray(d.mediaIds) && d.mediaIds.length) {
+      handleMediaRequestFromGuest(net.hostConn, d.mediaIds);
+    }
+    safeSend(net.hostConn, { type: 'GUEST_DROP_ITEM', sceneId: d.sceneId, pin: d.pin });
+    scheduleGuestSync('pins');
+  });
+
+  // Drop de documento do inventário no mapa (Jogador -> Mestre)
+  window.addEventListener('vtt:doc-drop', (ev) => {
+    if (net.status !== 'online' || net.mode !== 'guest' || !net.hostConn?.open) return;
+    const d = ev.detail || {};
+    if (!d.sceneId || !d.pin?.id) return;
+    if (Array.isArray(d.mediaIds) && d.mediaIds.length) {
+      handleMediaRequestFromGuest(net.hostConn, d.mediaIds);
+    }
+    safeSend(net.hostConn, { type: 'GUEST_DROP_DOC', sceneId: d.sceneId, pin: d.pin });
+  });
+
+  // Pedido atômico de coleta de Pin Itens (Jogador -> Mestre)
+  window.addEventListener('vtt:item-pin-loot-request', (ev) => {
+    const d = ev.detail || {};
+    if (net.status !== 'online' || net.mode !== 'guest' || !net.hostConn?.open) {
+      window.dispatchEvent(
+        new CustomEvent('vtt:item-pin-loot-response', {
+          detail: { reqId: d.reqId, ok: false, reason: 'offline' }
+        })
+      );
+      return;
+    }
+    safeSend(net.hostConn, {
+      type: 'GUEST_LOOT_ITEM',
+      reqId: d.reqId,
+      sceneId: d.sceneId,
+      itemPinId: d.itemPinId,
+      receiverPinId: d.receiverPinId,
+      itemIds: d.itemIds ?? null,
+      takeCoins: Boolean(d.takeCoins)
+    });
   });
 
   // Zonas persistentes criadas ou dissipadas pelo jogador
