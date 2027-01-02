@@ -196,6 +196,77 @@ export const TRANSMUTER_STONE_EFFECTS = [
   { id: 'resist',     name: 'Resistência Elemental (Ácido/Frio/Fogo/Elét./Trov.)' }
 ];
 
+export const DND_FEATS = [
+  { id: 'actor',                 name: 'Ator',                             summary: '+1 CAR • Vantagem em Enganação/Atuação ao se passar por outra pessoa; imita vozes e sons.' },
+  { id: 'alert',                 name: 'Alerta',                           summary: '+5 na Iniciativa (automático) • Não pode ser surpreendido consciente • Inimigos ocultos não têm vantagem contra você.' },
+  { id: 'athlete',               name: 'Atleta',                           summary: '+1 FOR ou DES • Levantar custa só 1,5m • Escalar não custa mov. extra • Salto com impulso de 1,5m.' },
+  { id: 'charger',               name: 'Investida Poderosa',               summary: 'Após Disparada, usa ação bônus para 1 ataque corpo a corpo (+5 dano) ou empurrar 3m.' },
+  { id: 'crossbow_expert',       name: 'Especialista em Besta',            summary: 'Ignora Recarga em bestas • Sem desvantagem à distância a 1,5m • Ação bônus para disparar besta de mão.' },
+  { id: 'defensive_duelist',     name: 'Duelista Defensivo',               req: 'DES 13+', summary: 'Reação com arma de Acuidade: soma bônus de proficiência à CA contra 1 ataque corpo a corpo.' },
+  { id: 'dual_wielder',          name: 'Combate com Duas Armas',           summary: '+1 CA empunhando 2 armas • Usa armas de 1 mão não-leves • Saca/guarda 2 armas de uma vez.' },
+  { id: 'dungeon_delver',        name: 'Explorador de Masmorras',          summary: 'Vantagem em Percepção/Investigação p/ portas secretas e saves contra armadilhas • Resistência a dano de armadilhas.' },
+  { id: 'durable',               name: 'Resistente (Durável)',             summary: '+1 CON • Ao rolar Dado de Vida, recupera no mínimo 2× mod. CON (mín. 2 PV).' },
+  { id: 'elemental_adept',       name: 'Adepto Elemental',                 req: 'Conjuração', summary: 'Escolha 1 elemento: suas magias ignoram resistência e resultados 1 nos dados de dano contam como 2.' },
+  { id: 'grappler',              name: 'Agarrador',                        req: 'FOR 13+', summary: 'Vantagem em ataques contra criatura agarrada por você • Pode usar ação para imobilizar ambos.' },
+  { id: 'great_weapon_master',   name: 'Mestre de Armas Grandes',          summary: 'Crítico ou matar libera 1 ataque bônus • Pode escolher −5 no ataque para +10 no dano com arma Pesada.' },
+  { id: 'healer',                name: 'Curandeiro',                       summary: 'Kit de Curandeiro restaura 1 PV ao estabilizar ou cura 1d6+4+DV do alvo (1×/descanso por criatura).' },
+  { id: 'heavily_armored',       name: 'Armadura Pesada',                  req: 'Arm. Média', summary: '+1 FOR • Ganha proficiência em Armaduras Pesadas.' },
+  { id: 'heavy_armor_master',    name: 'Mestre de Armadura Pesada',        req: 'Arm. Pesada', summary: '+1 FOR • Vestindo armadura pesada, reduz dano contundente, perfurante e cortante não mágico em 3.' },
+  { id: 'inspiring_leader',      name: 'Líder Inspirador',                 req: 'CAR 13+', summary: '10 min de discurso: até 6 aliados ganham PV Temporários = Nível + mod. CAR (1×/descanso).' },
+  { id: 'keen_mind',             name: 'Mente Aguçada',                    summary: '+1 INT • Sempre sabe o norte, horas até o nascer/pôr do sol e lembra tudo visto/ouvido no último mês.' },
+  { id: 'lightly_armored',       name: 'Armadura Leve',                    summary: '+1 FOR ou DES • Ganha proficiência em Armaduras Leves.' },
+  { id: 'linguist',              name: 'Linguista',                        summary: '+1 INT • Aprende 3 idiomas • Cria cifras escritas (CD INT + prof. para decifrar).' },
+  { id: 'lucky',                 name: 'Sortudo',                          summary: '3 Pontos de Sorte/Descanso Longo (automático): role 1d20 extra em ataque, teste, save ou ataque inimigo.' },
+  { id: 'mage_slayer',           name: 'Matador de Magos',                 summary: 'Reação p/ atacar conjurador a 1,5m • Alvos têm desv. em Concentração • Vantagem em saves contra magias a 1,5m.' },
+  { id: 'magic_initiate',        name: 'Iniciado em Magia',                summary: 'Aprende 2 truques e 1 magia de 1º círculo (1×/Descanso Longo) de Bardo, Bruxo, Clérigo, Druida, Feiticeiro ou Mago.' },
+  { id: 'martial_adept',         name: 'Adepto Marcial',                   summary: 'Aprende 2 Manobras de Mestre de Batalha e ganha 1 Dado de Superioridade (d6, recupera em Descanso Curto).' },
+  { id: 'medium_armor_master',   name: 'Mestre de Armadura Média',         req: 'Arm. Média', summary: 'Armadura Média não impõe desvantagem em Furtividade e soma até +3 de DES na CA.' },
+  { id: 'mobile',                name: 'Móvel',                            summary: '+3m de deslocamento • Disparada ignora terreno difícil • Atacar corpo a corpo evita AO daquele alvo.' },
+  { id: 'moderately_armored',    name: 'Armadura Média',                   req: 'Arm. Leve', summary: '+1 FOR ou DES • Ganha proficiência em Armaduras Médias e Escudos.' },
+  { id: 'mounted_combatant',     name: 'Combatente Montado',               summary: 'Vantagem contra alvos a pé menores que a montaria • Redireciona ataques da montaria p/ você • Evasão p/ montaria.' },
+  { id: 'observant',             name: 'Observador',                       summary: '+1 INT ou SAB • +5 em Percepção Passiva (automático) e Investigação Passiva • Lê lábios.' },
+  { id: 'polearm_master',        name: 'Mestre de Armas de Haste',         summary: 'Ação bônus com ponta oposta (1d4 contundente) • Provoca AO quando inimigo entra no seu alcance.' },
+  { id: 'resilient',             name: 'Resiliente',                       summary: '+1 em 1 atributo à escolha e ganha proficiência nos Testes de Resistência daquele atributo.' },
+  { id: 'ritual_caster',         name: 'Conjurador Ritual',                req: 'INT ou SAB 13+', summary: 'Livro de rituais com 2 magias de 1º círculo com marcação Ritual; pode copiar novos rituais.' },
+  { id: 'savage_attacker',       name: 'Atacante Selvagem',                summary: '1× por turno, rerrola os dados de dano de um ataque corpo a corpo e usa o maior resultado.' },
+  { id: 'sentinel',              name: 'Sentinela',                        summary: 'AO zera deslocamento do alvo • Ignora Desengajar • Reação p/ atacar inimigo a 1,5m que atacar um aliado.' },
+  { id: 'sharpshooter',          name: 'Atirador Aguçado',                 summary: 'Sem desvantagem em alcance longo • Ignora meia cobertura e 3/4 • Pode escolher −5 no ataque para +10 no dano.' },
+  { id: 'shield_master',         name: 'Mestre de Escudos',                summary: 'Ação bônus p/ empurrar com escudo • Soma bônus do escudo em saves de DES • Reação p/ 0 dano ao passar em DES.' },
+  { id: 'skilled',               name: 'Perito',                           summary: 'Ganha proficiência em qualquer combinação de 3 perícias ou ferramentas.' },
+  { id: 'skulker',               name: 'Sorrateiro',                       req: 'DES 13+', summary: 'Pode se esconder em penumbra • Errar ataque à distância oculto não revela posição • Sem desv. em Percepção na penumbra.' },
+  { id: 'spell_sniper',          name: 'Atirador de Magias',               req: 'Conjuração', summary: 'Dobra alcance de magias com ataque • Ignora meia e 3/4 de cobertura • Aprende 1 truque de ataque.' },
+  { id: 'tavern_brawler',        name: 'Brigão de Taverna',                summary: '+1 FOR ou CON • Proficiência em armas improvisadas • Desarmado 1d4 • Ação bônus p/ Agarrar após acertar.' },
+  { id: 'tough',                 name: 'Durão',                            summary: 'PV Máximo aumenta em +2 por nível (+2×Nv) e +2 adicionais sempre que subir de nível.' },
+  { id: 'war_caster',            name: 'Conjurador de Guerra',             req: 'Conjuração', summary: 'Vantagem em CON p/ Concentração • Faz componentes somáticos com armas/escudo • Usa magia como AO.' },
+  { id: 'weapon_master',         name: 'Mestre de Armas',                  summary: '+1 FOR ou DES • Ganha proficiência em 4 armas simples ou marciais à escolha.' }
+];
+
+const ASI_LEVELS_BY_CLASS = {
+  fighter: [4, 6, 8, 12, 14, 16, 19],
+  rogue:   [4, 8, 10, 12, 16, 19],
+  default: [4, 8, 12, 16, 19]
+};
+
+export function getPinFeatIds(pin) {
+  const arr = pin?.sheet?.classFeatures?.selections?.feats;
+  return Array.isArray(arr) ? arr : [];
+}
+
+export function getFeatSlotCount(pin) {
+  const sheet = pin?.sheet || {};
+  const lv = Math.max(1, Math.min(20, Math.floor(Number(sheet.level) || 1)));
+  const asiLevels = ASI_LEVELS_BY_CLASS[sheet.classId] || ASI_LEVELS_BY_CLASS.default;
+  const asiCount = asiLevels.filter((reqLv) => lv >= reqLv).length;
+  const variantBonus = sheet.raceId === 'human_variant' ? 1 : 0;
+  const extraBonus = Math.max(0, Math.floor(Number(sheet.classFeatures?.numbers?.extraFeatSlots) || 0));
+  return {
+    total: asiCount + variantBonus + extraBonus,
+    asiCount,
+    variantBonus,
+    extraBonus
+  };
+}
+
 // ========================================================
 // UTILITÁRIOS DE CÁLCULO E ESTADO
 // ========================================================
@@ -266,7 +337,14 @@ export function getClassResourcesForPin(pin) {
   const sheet = pin?.sheet || {};
   const clsId = sheet.classId || '';
   const cls = getClassById(clsId);
-  if (!cls || cls.isCustom) return [];
+  const featIds = getPinFeatIds(pin);
+  const list = [];
+
+  if (featIds.includes('lucky')) {
+    list.push({ id: 'feat_lucky', name: 'Pontos de Sorte (Sortudo)', max: 3, rest: 'long' });
+  }
+
+  if (!cls || cls.isCustom) return list;
 
   const lv = Math.max(1, Math.min(20, Math.floor(Number(sheet.level) || 1)));
   const subId = sheet.subclassId || '';
@@ -276,7 +354,6 @@ export function getClassResourcesForPin(pin) {
   const wisMod = calcMod(ab.wis ?? 10);
   const intMod = calcMod(ab.int ?? 10);
   const prof = calcProf(lv);
-  const list = [];
 
   if (clsId === 'barbarian') {
     const rageMax = lv >= 20 ? 99 : lv >= 17 ? 6 : lv >= 12 ? 5 : lv >= 6 ? 4 : lv >= 3 ? 3 : 2;
@@ -596,7 +673,9 @@ export function mountClassFeaturesPanel({ container, pin, getSecret = () => fals
     const clsId = sheet.classId || '';
     const cls = getClassById(clsId);
 
-    if (!cls || cls.isCustom) {
+    const featSlotInfo = getFeatSlotCount(pin);
+    const chosenFeatIds = getPinFeatIds(pin);
+    if ((!cls || cls.isCustom) && featSlotInfo.total <= 0 && !chosenFeatIds.length) {
       container.innerHTML = '';
       return;
     }
@@ -638,7 +717,7 @@ export function mountClassFeaturesPanel({ container, pin, getSecret = () => fals
     const titleBar = document.createElement('div');
     titleBar.className = 'dnd-card-title dnd-title-spread';
     titleBar.innerHTML =
-      '<span>' + escHtml(cls.name) + (subUnlocked ? ' • ' + escHtml(sub.name) : '') + '</span>' +
+      '<span>' + escHtml(cls && !cls.isCustom ? cls.name : 'Talentos & Recursos') + (subUnlocked ? ' • ' + escHtml(sub.name) : '') + '</span>' +
       '<span class="hint-text" style="font-size:10px;font-weight:600;">Nv ' + lv + '</span>';
     card.appendChild(titleBar);
 
@@ -1402,6 +1481,114 @@ export function mountClassFeaturesPanel({ container, pin, getSecret = () => fals
         sInp.oninput = () => { cf.notes.beastStats = sInp.value; onPersist?.(); };
         card.appendChild(sec);
       }
+    }
+
+        // --- TALENTOS (FEATS) INTEGRADOS AOS NÍVEIS DE AUMENTO DE ATRIBUTO ---
+    if (featSlotInfo.total > 0 || chosenFeatIds.length > 0) {
+      if (!Array.isArray(cf.selections.feats)) cf.selections.feats = [];
+      const validFeats = cf.selections.feats.filter((id) => DND_FEATS.some((f) => f.id === id));
+      cf.selections.feats = validFeats;
+      const maxFeats = Math.max(featSlotInfo.total, validFeats.length);
+
+      const featSec = document.createElement('div');
+      featSec.className = 'cf-slot-section';
+
+      const subParts = [];
+      if (featSlotInfo.asiCount > 0) subParts.push('ASI: ' + featSlotInfo.asiCount);
+      if (featSlotInfo.variantBonus > 0) subParts.push('Hum. Var. +1');
+      if (featSlotInfo.extraBonus > 0) subParts.push('Extra +' + featSlotInfo.extraBonus);
+
+      const fHead = document.createElement('div');
+      fHead.className = 'cf-slot-head';
+      fHead.innerHTML =
+        '<span>Talentos (' + validFeats.length + '/' + maxFeats + ')' + (subParts.length ? ' • ' + subParts.join(', ') : '') + '</span>' +
+        '<div class="cf-res-right">' +
+          '<button type="button" class="mini-btn" id="cf-feat-extra-btn" title="Adicionar +1 espaço de Talento (bônus do Mestre)">+1</button>' +
+          (validFeats.length < maxFeats
+            ? '<button type="button" class="mini-btn" id="cf-feat-pick-btn" title="Escolher Talento">' + getUiIcon(openPickerKey === 'feats' ? 'close' : 'plus', 11) + '</button>'
+            : '') +
+        '</div>';
+
+      fHead.querySelector('#cf-feat-extra-btn').onclick = () => {
+        cf.numbers.extraFeatSlots = (Number(cf.numbers.extraFeatSlots) || 0) + 1;
+        onPersist?.();
+        render();
+      };
+      fHead.querySelector('#cf-feat-pick-btn')?.addEventListener('click', () => {
+        openPickerKey = openPickerKey === 'feats' ? null : 'feats';
+        render();
+      });
+      featSec.appendChild(fHead);
+
+      if (openPickerKey === 'feats' && validFeats.length < maxFeats) {
+        const pickerWrap = document.createElement('div');
+        pickerWrap.className = 'cf-picker-box';
+        pickerWrap.innerHTML =
+          '<input type="text" class="modal-input" id="cf-feat-search" placeholder="Buscar talento (ex.: Alerta, Sortudo, Sentinela)..." style="margin-bottom:4px;" />' +
+          '<div id="cf-feat-opts" style="display:flex;flex-direction:column;gap:4px;"></div>';
+
+        const optsBox = pickerWrap.querySelector('#cf-feat-opts');
+        const renderFeatOpts = (qStr = '') => {
+          const normQ = qStr.trim().toLowerCase();
+          optsBox.innerHTML = '';
+          const avail = DND_FEATS.filter((f) => {
+            if (validFeats.includes(f.id)) return false;
+            if (!normQ) return true;
+            return (f.name + ' ' + (f.req || '') + ' ' + f.summary).toLowerCase().includes(normQ);
+          });
+          if (!avail.length) {
+            optsBox.innerHTML = '<span class="hint-text">Nenhum talento encontrado.</span>';
+            return;
+          }
+          avail.forEach((f) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'cf-pick-opt';
+            b.innerHTML =
+              '<strong>' + escHtml(f.name) + (f.req ? ' (' + escHtml(f.req) + ')' : '') + '</strong>' +
+              '<span>' + escHtml(f.summary) + '</span>';
+            b.onclick = () => {
+              cf.selections.feats.push(f.id);
+              if (cf.selections.feats.length >= maxFeats) openPickerKey = null;
+              onPersist?.();
+              render();
+            };
+            optsBox.appendChild(b);
+          });
+        };
+        renderFeatOpts('');
+        const sInp = pickerWrap.querySelector('#cf-feat-search');
+        sInp.oninput = () => renderFeatOpts(sInp.value);
+        setTimeout(() => sInp.focus(), 10);
+        featSec.appendChild(pickerWrap);
+      }
+
+      const fList = document.createElement('div');
+      fList.className = 'cf-chosen-list';
+      if (!validFeats.length) {
+        fList.innerHTML = '<span class="hint-text">Você tem <strong>' + maxFeats + '</strong> espaço(s) de Aumento de Atributo/Talento. Clique em <strong>+</strong> para escolher um Talento (ou distribua +2 nos atributos).</span>';
+      } else {
+        validFeats.forEach((fid) => {
+          const fObj = DND_FEATS.find((f) => f.id === fid);
+          if (!fObj) return;
+          const row = document.createElement('div');
+          row.className = 'cf-chosen-item';
+          row.innerHTML =
+            '<div class="cf-chosen-main">' +
+              '<strong>' + escHtml(fObj.name) + (fObj.req ? ' (' + escHtml(fObj.req) + ')' : '') + '</strong>' +
+              '<span>' + escHtml(fObj.summary) + '</span>' +
+            '</div>' +
+            '<button type="button" class="mini-btn" title="Remover talento">' + getUiIcon('close', 10) + '</button>';
+          row.querySelector('button').onclick = () => {
+            cf.selections.feats = cf.selections.feats.filter((x) => x !== fid);
+            onPersist?.();
+            render();
+          };
+          fList.appendChild(row);
+        });
+      }
+      featSec.appendChild(fList);
+      card.appendChild(featSec);
     }
 
     container.innerHTML = '';
