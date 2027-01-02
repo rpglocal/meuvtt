@@ -7,6 +7,7 @@
 import {
   state,
   getSceneById,
+  getActiveScene,
   addDocumentPin,
   updatePin,
   removePin,
@@ -316,9 +317,10 @@ export async function openDocumentViewer({ pin, sceneId = null, board = null, fr
               ? `<button class="btn btn-secondary btn-sm" id="doc-v-edit">Editar</button>`
               : ''
           }
-          ${
+                    ${
             fromInventory
-              ? `<button class="btn btn-danger-ghost btn-sm" id="doc-v-del-inv">Descartar</button>`
+              ? `<button class="btn btn-primary btn-sm" id="doc-v-drop-map">Soltar no Mapa</button>
+                 <button class="btn btn-danger-ghost btn-sm" id="doc-v-del-inv">Descartar</button>`
               : ''
           }
         </div>
@@ -409,6 +411,75 @@ export async function openDocumentViewer({ pin, sceneId = null, board = null, fr
     openInvBtn.onclick = () => {
       close();
       openInventoryModal({ board });
+    };
+  }
+
+    const dropMapBtn = document.getElementById('doc-v-drop-map');
+  if (dropMapBtn) {
+    dropMapBtn.onclick = () => {
+      const sc = getActiveScene();
+      if (!sc) return;
+
+      const ownerPin = state.activePlayerPinId
+        ? (sc.pins || []).find((p) => p.id === state.activePlayerPinId)
+        : null;
+      const cell = Math.max(24, Number(sc.grid?.size) || 70);
+      const ang = Math.random() * Math.PI * 2;
+      const dropX = ownerPin
+        ? Math.max(24, Math.min((sc.width || 1200) - 24, ownerPin.x + Math.cos(ang) * cell * 0.65))
+        : (sc.width || 1200) / 2;
+      const dropY = ownerPin
+        ? Math.max(24, Math.min((sc.height || 800) - 24, ownerPin.y + Math.sin(ang) * cell * 0.65))
+        : (sc.height || 800) / 2;
+
+      removeFromInventory(pin.id);
+
+      const existing = pin.sourcePinId
+        ? (sc.pins || []).find((p) => p.id === pin.sourcePinId && p.type === 'document')
+        : null;
+
+      let droppedPin;
+      if (existing) {
+        updatePin(sc.id, existing.id, {
+          x: dropX,
+          y: dropY,
+          collected: false,
+          hidden: false,
+          hideAfterCollect: true
+        });
+        droppedPin = existing;
+      } else {
+        droppedPin = addDocumentPin(sc.id, {
+          id: 'pin_doc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          name: pin.name || 'Documento',
+          color: pin.color || '#d4a64f',
+          description: pin.description || '',
+          iconId: pin.iconId || getDefaultIconForPin(pin),
+          imageId: pin.imageId || null,
+          hideAfterCollect: true,
+          collected: false,
+          hidden: false,
+          x: dropX,
+          y: dropY
+        });
+      }
+
+      if (droppedPin) {
+        window.dispatchEvent(
+          new CustomEvent('vtt:doc-drop', {
+            detail: {
+              sceneId: sc.id,
+              pin: droppedPin,
+              reusedExisting: Boolean(existing),
+              mediaIds: droppedPin.imageId ? [droppedPin.imageId] : []
+            }
+          })
+        );
+      }
+
+      if (board) board.requestRender();
+      showToast(`"${pin.name || 'Documento'}" solto no mapa!`);
+      close();
     };
   }
 
