@@ -15,6 +15,8 @@ import {
 } from '../core/state.js';
 import { hitTestNpcPin } from './npcs.js';
 import { computeStrictDnd5eAc } from './dnd5e.js';
+import { getPointTerrainMultiplier } from './spells.js';
+import { showToast } from './ui.js';
 
 let lastWorldMatrix = null;
 let pointerDown = false;
@@ -119,12 +121,13 @@ function getSegmentMeters(a, b, cell, isIso) {
  * Divide o trajeto em Azul (<= maxSpeed), Laranja (Disparada <= 2x maxSpeed) e Vermelho (> 2x maxSpeed),
  * partindo de priorMeters (o que o personagem já gastou no turno atual em combate).
  */
-function computeTrailGeometry(points, maxSpeed, scene, priorMeters = 0) {
+function computeTrailGeometry(points, maxSpeed, scene, priorMeters = 0, pin = null) {
   const cell = Math.max(24, Number(scene?.grid?.size || scene?.grid?.cellSize || 70));
   const gridType = scene?.grid?.type || 'square-flat';
   const isIso = gridType === 'square-iso' || gridType === 'hex-iso';
   const dashLimit = maxSpeed * 2;
   const startOffset = Math.max(0, Number(priorMeters) || 0);
+  const hasZones = Array.isArray(scene?.spellZones) && scene.spellZones.length > 0;
 
   const blueSegs = [];
   const orangeSegs = [];
@@ -134,6 +137,9 @@ function computeTrailGeometry(points, maxSpeed, scene, priorMeters = 0) {
   let splitOverPoint = null;
   let totalMeters = startOffset;
   let dragMeters = 0;
+  let physicalMeters = 0;
+  let spikeMeters = 0;
+  let maxTerrainMult = 1;
   let nextTickDrag = 1.5;
 
   const pushSubSeg = (p1, p2, d1, d2) => {
@@ -146,54 +152,73 @@ function computeTrailGeometry(points, maxSpeed, scene, priorMeters = 0) {
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i];
     const b = points[i + 1];
-    const segM = getSegmentMeters(a, b, cell, isIso);
-    if (segM < 0.001) continue;
+    const rawSegM = getSegmentMeters(a, b, cell, isIso);
+    if (rawSegM < 0.001) continue;
 
-    const accBefore = totalMeters;
-    const accAfter = totalMeters + segM;
-    const dragBefore = dragMeters;
-    const dragAfter = dragMeters + segM;
+    // Quando há zonas de magia na cena, amostra em passos curtos (~0,25m) para detectar entrada/saída de Terreno Difícil
+    const steps = hasZones ? Math.max(1, Math.min(80, Math.ceil(rawSegM / 0.25))) : 1;
 
-    // Marcações a cada 1,5m (1 quadrado D&D) ao longo do arraste atual, coloridas pelo acumulado do turno
-    while (nextTickDrag <= dragAfter - 0.05) {
-      const tTick = (nextTickDrag - dragBefore) / segM;
-      const cumAtTick = startOffset + nextTickDrag;
-      const zone =
-        cumAtTick > dashLimit + 0.01
-          ? 'red'
-          : cumAtTick > maxSpeed + 0.01
-          ? 'orange'
-          : 'blue';
-      ticks.push({
-        x: a.x + (b.x - a.x) * tTick,
-        y: a.y + (b.y - a.y) * tTick,
-        zone
-      });
-      nextTickDrag += 1.5;
+    for (let s = 0; s < steps; s++) {
+      const f0 = s / steps;
+      const f1 = (s + 1) / steps;
+      const p0 = { x: a.x + (b.x - a.x) * f0, y: a.y + (b.y - a.y) * f0 };
+      const p1 = { x: a.x + (b.x - a.x) * f1, y: a.y + (b.y - a.y) * f1 };
+      const physStep = rawSegM / steps;
+
+      let mult = 1;
+      if (hasZones) {
+        const terr = getPointTerrainMultiplier(scene, (p0.x + p1.x) / 2, (p0.y + p1.y) / 2, pin);
+        mult = terr.mult;
+        if (mult > maxTerrainMult) maxTerrainMult = mult;
+        if (terr.spikeHazard) spikeMeters += physStep;
+      }
+
+      const costStep = physStep * mult;
+      const accBefore = totalMeters;
+      const accAfter = totalMeters + costStep;
+      const dragBefore = dragMeters;
+      const dragAfter = dragMeters + costStep;
+
+      while (nextTickDrag <= dragAfter - 0.05) {
+        const tTick = (nextTickDrag - dragBefore) / costStep;
+        const cumAtTick = startOffset + nextTickDrag;
+        const zone =
+          cumAtTick > dashLimit + 0.01
+            ? 'red'
+            : cumAtTick > maxSpeed + 0.01
+            ? 'orange'
+            : 'blue';
+        ticks.push({
+          x: p0.x + (p1.x - p0.x) * tTick,
+          y: p0.y + (p1.y - p0.y) * tTick,
+          zone
+        });
+        nextTickDrag += 1.5;
+      }
+
+      const cuts = [{ d: accBefore, pt: p0 }];
+      if (accBefore < maxSpeed - 0.01 && accAfter > maxSpeed + 0.01) {
+        const t1 = (maxSpeed - accBefore) / costStep;
+        const cp1 = { x: p0.x + (p1.x - p0.x) * t1, y: p0.y + (p1.y - p0.y) * t1 };
+        splitDashPoint = cp1;
+        cuts.push({ d: maxSpeed, pt: cp1 });
+      }
+      if (accBefore < dashLimit - 0.01 && accAfter > dashLimit + 0.01) {
+        const t2 = (dashLimit - accBefore) / costStep;
+        const cp2 = { x: p0.x + (p1.x - p0.x) * t2, y: p0.y + (p1.y - p0.y) * t2 };
+        splitOverPoint = cp2;
+        cuts.push({ d: dashLimit, pt: cp2 });
+      }
+      cuts.push({ d: accAfter, pt: p1 });
+
+      for (let c = 0; c < cuts.length - 1; c++) {
+        pushSubSeg(cuts[c].pt, cuts[c + 1].pt, cuts[c].d, cuts[c + 1].d);
+      }
+
+      totalMeters = accAfter;
+      dragMeters = dragAfter;
+      physicalMeters += physStep;
     }
-
-    // Divide o segmento nos pontos exatos de maxSpeed (Disparada) e dashLimit (Além)
-    const cuts = [{ d: accBefore, pt: a }];
-    if (accBefore < maxSpeed - 0.01 && accAfter > maxSpeed + 0.01) {
-      const t1 = (maxSpeed - accBefore) / segM;
-      const p1 = { x: a.x + (b.x - a.x) * t1, y: a.y + (b.y - a.y) * t1 };
-      splitDashPoint = p1;
-      cuts.push({ d: maxSpeed, pt: p1 });
-    }
-    if (accBefore < dashLimit - 0.01 && accAfter > dashLimit + 0.01) {
-      const t2 = (dashLimit - accBefore) / segM;
-      const p2 = { x: a.x + (b.x - a.x) * t2, y: a.y + (b.y - a.y) * t2 };
-      splitOverPoint = p2;
-      cuts.push({ d: dashLimit, pt: p2 });
-    }
-    cuts.push({ d: accAfter, pt: b });
-
-    for (let c = 0; c < cuts.length - 1; c++) {
-      pushSubSeg(cuts[c].pt, cuts[c + 1].pt, cuts[c].d, cuts[c + 1].d);
-    }
-
-    totalMeters = accAfter;
-    dragMeters = dragAfter;
   }
 
   return {
@@ -206,6 +231,9 @@ function computeTrailGeometry(points, maxSpeed, scene, priorMeters = 0) {
     dashLimit,
     priorMeters: startOffset,
     dragMeters,
+    physicalMeters,
+    spikeMeters,
+    maxTerrainMult,
     totalMeters,
     squares: totalMeters / 1.5,
     cell
@@ -271,7 +299,7 @@ function getRenderPayload(scene) {
   if (active && active.pinRef) {
     const pts = [...active.points, { x: active.pinRef.x, y: active.pinRef.y }];
     const speedInfo = getPinSpeedInfo(active.pinRef);
-    const geom = computeTrailGeometry(pts, speedInfo.effective, scene, active.priorMeters);
+    const geom = computeTrailGeometry(pts, speedInfo.effective, scene, active.priorMeters, active.pinRef);
     if (geom.dragMeters < 0.15) return null;
     emitLocalTrail(active, false, false);
     return {
@@ -295,7 +323,8 @@ function getRenderPayload(scene) {
       fadeTrail.points,
       fadeTrail.speedInfo.effective,
       scene,
-      fadeTrail.priorMeters
+      fadeTrail.priorMeters,
+      fadeTrail.pinRef || null
     );
     if (geom.dragMeters < 0.15) return null;
     return {
@@ -304,7 +333,7 @@ function getRenderPayload(scene) {
       geom,
       alpha,
       inCombat: fadeTrail.inCombat,
-      pin: null
+      pin: fadeTrail.pinRef || null
     };
   }
 
@@ -338,7 +367,7 @@ function getAllRenderPayloads(scene) {
         !tr.endedAt && pin
           ? [...tr.points.slice(0, -1), { x: pin.x, y: pin.y }]
           : tr.points;
-      const geom = computeTrailGeometry(pts, speedInfo.effective, scene, tr.priorMeters);
+      const geom = computeTrailGeometry(pts, speedInfo.effective, scene, tr.priorMeters, pin);
       if (geom.dragMeters < 0.15) continue;
 
       list.push({
@@ -573,6 +602,9 @@ export function drawPinMovementBadge(ctx, scene, zoom) {
     subParts.push('+' + formatMeters(geom.dragMeters) + ' agora');
   }
   subParts.push(quadTxt + ' quad.' + (inCombat ? ' no turno' : ''));
+    if (geom.maxTerrainMult > 1) {
+    subParts.push('Terreno ' + geom.maxTerrainMult + '× (real ' + formatMeters(geom.physicalMeters) + ')');
+  }
   if (stateNote) subParts.push(stateNote.replace(/^ • /, ''));
   if (speedInfo.penalty > 0) subParts.push('−' + speedInfo.penalty + 'm FOR');
   const subText = subParts.join(' • ');
@@ -751,10 +783,9 @@ export function bindPinMovementRuler(canvas, requestRender) {
       emitLocalTrail(activeTrail, true, true);
       const pts = [...activeTrail.points, { x: activeTrail.pinRef.x, y: activeTrail.pinRef.y }];
       const speedInfo = getPinSpeedInfo(activeTrail.pinRef);
-      const geom = computeTrailGeometry(pts, speedInfo.effective, scene, activeTrail.priorMeters);
+            const geom = computeTrailGeometry(pts, speedInfo.effective, scene, activeTrail.priorMeters, activeTrail.pinRef);
 
       if (geom.dragMeters >= 0.3) {
-        // Só acumula deslocamento no turno quando o pin está em combate
         if (activeTrail.inCombat) {
           addPinTurnMovement(scene.id, activeTrail.pinId, geom.dragMeters);
           window.dispatchEvent(
@@ -768,12 +799,26 @@ export function bindPinMovementRuler(canvas, requestRender) {
           );
         }
 
+        if (geom.spikeMeters >= 1.45) {
+          const steps = Math.max(1, Math.floor(geom.spikeMeters / 1.5));
+          showToast(
+            '⚠ ' +
+              (activeTrail.pinRef.name || 'Criatura') +
+              ' atravessou ' +
+              formatMeters(geom.spikeMeters) +
+              ' em Crescer Espinhos (' +
+              (steps * 2) +
+              'd4 perfurante)!'
+          );
+        }
+
         fadeTrail = {
           sceneId: scene.id,
           points: pts,
           speedInfo,
           priorMeters: activeTrail.priorMeters,
           inCombat: activeTrail.inCombat,
+          pinRef: activeTrail.pinRef,
           endedAt: performance.now(),
           duration: 750
         };
