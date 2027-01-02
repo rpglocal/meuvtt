@@ -753,7 +753,7 @@ export function addDocumentPin(sceneId, config) {
   if (!scene) return null;
 
   const pin = {
-    id: `pin_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: config.id || `pin_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     type: 'document',
     name: config.name || 'Documento',
     x: config.x ?? scene.width / 2,
@@ -771,6 +771,117 @@ export function addDocumentPin(sceneId, config) {
   scene.pins.push(pin);
   notify('pins');
   return pin;
+}
+
+export function addItemPin(sceneId, config) {
+  const scene = getSceneById(sceneId);
+  if (!scene) return null;
+
+  const pin = {
+    id: config.id || `pin_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    type: 'item',
+    name: config.name || 'Baú / Itens',
+    x: config.x ?? scene.width / 2,
+    y: config.y ?? scene.height / 2,
+    color: config.color || '#f59e0b',
+    description: config.description || '',
+    password: String(config.password || '').trim(),
+    iconId: config.iconId || 'backpack',
+    imageId: config.imageId || null,
+    items: Array.isArray(config.items) ? JSON.parse(JSON.stringify(config.items)) : [],
+    coins: {
+      cp: Math.max(0, Number(config.coins?.cp) || 0),
+      sp: Math.max(0, Number(config.coins?.sp) || 0),
+      ep: Math.max(0, Number(config.coins?.ep) || 0),
+      gp: Math.max(0, Number(config.coins?.gp) || 0),
+      pp: Math.max(0, Number(config.coins?.pp) || 0)
+    },
+    removeWhenEmpty: config.removeWhenEmpty !== false,
+    isDropped: Boolean(config.isDropped),
+    hidden: Boolean(config.hidden)
+  };
+
+  if (!Array.isArray(scene.pins)) scene.pins = [];
+  if (!scene.pins.some((p) => p.id === pin.id)) {
+    scene.pins.push(pin);
+    notify('pins');
+  }
+  return pin;
+}
+
+export function lootFromItemPin(sceneId, itemPinId, { receiverPinId, itemIds = null, takeCoins = false } = {}) {
+  const scene = getSceneById(sceneId);
+  if (!scene) return { ok: false, reason: 'no-scene' };
+  const itemPin = (scene.pins || []).find((p) => p.id === itemPinId && p.type === 'item');
+  const receiver = (scene.pins || []).find(
+    (p) => p.id === receiverPinId && (p.type === 'player' || p.type === 'npc')
+  );
+  if (!itemPin) return { ok: false, reason: 'already-taken' };
+  if (!receiver) return { ok: false, reason: 'no-receiver' };
+
+  if (!receiver.bag) receiver.bag = { coins: { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 }, items: [] };
+  if (!receiver.bag.coins) receiver.bag.coins = { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 };
+  if (!Array.isArray(receiver.bag.items)) receiver.bag.items = [];
+  if (!Array.isArray(itemPin.items)) itemPin.items = [];
+  if (!itemPin.coins) itemPin.coins = { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 };
+
+  const takenItems = [];
+  const takeAllItems = itemIds === null;
+  const idSet = Array.isArray(itemIds) ? new Set(itemIds) : null;
+
+  const remaining = [];
+  for (const it of itemPin.items) {
+    if (takeAllItems || (idSet && idSet.has(it.id))) {
+      const cloned = JSON.parse(JSON.stringify(it));
+      cloned.id = 'item_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      cloned.equipped = false;
+      cloned.lit = false;
+      receiver.bag.items.push(cloned);
+      takenItems.push(cloned);
+    } else {
+      remaining.push(it);
+    }
+  }
+  itemPin.items = remaining;
+
+  const takenCoins = { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 };
+  let tookAnyCoin = false;
+  if (takeCoins) {
+    for (const k of ['cp', 'sp', 'ep', 'gp', 'pp']) {
+      const v = Math.max(0, Number(itemPin.coins[k]) || 0);
+      if (v > 0) {
+        takenCoins[k] = v;
+        receiver.bag.coins[k] = (Number(receiver.bag.coins[k]) || 0) + v;
+        itemPin.coins[k] = 0;
+        tookAnyCoin = true;
+      }
+    }
+  }
+
+  if (!takenItems.length && !tookAnyCoin) {
+    return { ok: false, reason: 'already-taken' };
+  }
+
+  const stillHasCoins = ['cp', 'sp', 'ep', 'gp', 'pp'].some((k) => (Number(itemPin.coins[k]) || 0) > 0);
+  const isNowEmpty = itemPin.items.length === 0 && !stillHasCoins;
+  let pinRemoved = false;
+
+  if (isNowEmpty && itemPin.removeWhenEmpty !== false) {
+    scene.pins = scene.pins.filter((p) => p.id !== itemPin.id);
+    if (state.selectedPinId === itemPin.id) state.selectedPinId = null;
+    pinRemoved = true;
+  }
+
+  notify('pins');
+  return {
+    ok: true,
+    itemPinId: itemPin.id,
+    receiverPinId: receiver.id,
+    receiverName: receiver.name || 'Personagem',
+    takenItems,
+    takenCoins: tookAnyCoin ? takenCoins : null,
+    pinRemoved
+  };
 }
 
 export function isDocumentInInventory(sourcePinId) {
