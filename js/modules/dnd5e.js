@@ -539,7 +539,11 @@ export function computeStrictDnd5eAc(pin) {
     }
   });
 
-  const miscBonus = Number(sheet.acMiscBonus) || 0;
+    const miscBonus = Number(sheet.acMiscBonus) || 0;
+  const fightingStyles = Array.isArray(sheet.classFeatures?.selections?.fightingStyle)
+    ? sheet.classFeatures.selections.fightingStyle
+    : [];
+  const hasDefenseStyle = Boolean(armorItem && fightingStyles.includes('defense'));
   const shieldVal = shieldItem ? Number(shieldItem.acBonus) || 2 : 0;
   const warnings = [];
   const notes = [];
@@ -684,6 +688,10 @@ export function computeStrictDnd5eAc(pin) {
   if (otherBonusAc !== 0) {
     total += otherBonusAc;
     formulaParts.push('Itens ' + fmtSigned(otherBonusAc));
+  }
+    if (hasDefenseStyle) {
+    total += 1;
+    formulaParts.push('Estilo Defesa +1');
   }
   if (miscBonus !== 0) {
     total += miscBonus;
