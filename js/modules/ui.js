@@ -150,11 +150,65 @@ export function initUI(board) {
   const valGridOpacity = document.getElementById('val-grid-opacity');
   const hudGridMode = document.getElementById('hud-grid-mode');
 
-      // Toggle sidebar (Mestre ou Jogador)
-  document.getElementById('btn-toggle-sidebar').onclick = () => {
-    const target = state.role === 'gm' ? sidebar : (playerSidebar || sidebar);
-    if (target) target.classList.toggle('collapsed');
+        // Botão recolhível lateral esquerdo (Mestre e Jogador) no padrão da barra direita
+  const SIDEBAR_ICON_GM =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<rect x="3" y="4" width="18" height="16" rx="2"/>' +
+      '<line x1="9" y1="4" x2="9" y2="20"/>' +
+    '</svg>';
+  const SIDEBAR_ICON_PLAYER =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M9 18V5l12-2v13"/>' +
+      '<circle cx="6" cy="18" r="3"/>' +
+      '<circle cx="18" cy="16" r="3"/>' +
+    '</svg>';
+
+  let edgeToggle = document.getElementById('btn-sidebar-edge-toggle');
+  if (!edgeToggle) {
+    edgeToggle = document.createElement('button');
+    edgeToggle.type = 'button';
+    edgeToggle.id = 'btn-sidebar-edge-toggle';
+    edgeToggle.className = 'sidebar-edge-toggle glass';
+    edgeToggle.innerHTML =
+      '<span class="sidebar-edge-icon"></span>' +
+      '<span class="sidebar-edge-arrow"></span>';
+    const ws = document.querySelector('.workspace') || document.body;
+    ws.appendChild(edgeToggle);
+  }
+
+  const getActiveLeftSidebar = () =>
+    state.role === 'gm' ? sidebar : (playerSidebar || sidebar);
+
+  const syncLeftEdgeToggle = () => {
+    const target = getActiveLeftSidebar();
+    const isCollapsed = !target || target.classList.contains('collapsed');
+    const isGM = state.role === 'gm';
+    edgeToggle.classList.toggle('is-collapsed', isCollapsed);
+    edgeToggle.title = isCollapsed
+      ? (isGM ? 'Abrir painel do Mestre' : 'Abrir menu do Jogador')
+      : (isGM ? 'Recolher painel do Mestre' : 'Recolher menu do Jogador');
+    const ico = edgeToggle.querySelector('.sidebar-edge-icon');
+    const arr = edgeToggle.querySelector('.sidebar-edge-arrow');
+    if (ico) ico.innerHTML = isGM ? SIDEBAR_ICON_GM : SIDEBAR_ICON_PLAYER;
+    if (arr) arr.innerHTML = getUiIcon(isCollapsed ? 'chevronRight' : 'chevronLeft', 14);
   };
+
+  const toggleActiveLeftSidebar = () => {
+    const target = getActiveLeftSidebar();
+    if (!target) return;
+    target.classList.toggle('collapsed');
+    syncLeftEdgeToggle();
+  };
+
+  edgeToggle.onclick = toggleActiveLeftSidebar;
+  const legacyToggleBtn = document.getElementById('btn-toggle-sidebar');
+  if (legacyToggleBtn) legacyToggleBtn.onclick = toggleActiveLeftSidebar;
+
+  const sidebarObserver = new MutationObserver(syncLeftEdgeToggle);
+  sidebarObserver.observe(document.body, { attributes: true, attributeFilter: ['data-role'] });
+  if (sidebar) sidebarObserver.observe(sidebar, { attributes: true, attributeFilter: ['class'] });
+  if (playerSidebar) sidebarObserver.observe(playerSidebar, { attributes: true, attributeFilter: ['class'] });
+  syncLeftEdgeToggle();
 
   // Alternância de tema: Padrão (Azul & Branco) <-> Escuro (Preto, Cinza & Dourado Escuro)
   const btnToggleTheme = document.getElementById('btn-toggle-theme');
