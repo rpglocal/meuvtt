@@ -8,6 +8,7 @@ import { getMediaRecord } from '../core/storage.js';
 import { drawGrid, drawCellHighlight, worldToCell } from './grid.js';
 import { drawPins, hitTestPin, hasAnimatedPins } from './pins.js';
 import { drawDocumentPins, hitTestDocumentPin } from './documents.js';
+import { drawItemPins, hitTestItemPin } from './items.js';
 import {
   drawNpcPins,
   hitTestNpcPin,
@@ -191,9 +192,10 @@ export class BoardEngine {
           return;
         }
 
-        const hitDoc = hitNpc ? null : hitTestDocumentPin(world.x, world.y, scene, this.camera.zoom);
-        const hitLocal = (hitNpc || hitDoc) ? null : hitTestPin(world.x, world.y, scene.pins, scene.grid);
-        let hit = hitNpc || hitDoc || hitLocal;
+        const hitItem = hitNpc ? null : hitTestItemPin(world.x, world.y, scene);
+        const hitDoc = (hitNpc || hitItem) ? null : hitTestDocumentPin(world.x, world.y, scene, this.camera.zoom);
+        const hitLocal = (hitNpc || hitItem || hitDoc) ? null : hitTestPin(world.x, world.y, scene.pins, scene.grid);
+        let hit = hitNpc || hitItem || hitDoc || hitLocal;
         if (hit && state.role !== 'gm' && !isOwnPlayerPin(hit) && !isPointVisibleToPlayer(hit.x, hit.y, scene)) {
           hit = null;
         }
@@ -579,8 +581,11 @@ export class BoardEngine {
       () => this.requestRender()
     );
 
-        // 6.5. Camada de PINs Documento
+            // 6.5. Camada de PINs Documento
     drawDocumentPins(ctx, scene, this.camera.zoom, state.role, () => this.requestRender());
+
+    // 6.6. Camada de PINs Itens (baús, loot e itens soltos)
+    drawItemPins(ctx, scene, this.camera.zoom, state.role, () => this.requestRender());
 
     // 6.7. Equipamentos de luz soltos no chão do cenário
     drawDroppedLights(ctx, scene, this.camera.zoom, state.role, now, () => this.requestRender());
