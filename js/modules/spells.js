@@ -1051,8 +1051,8 @@ function getOrCreateSpellAoeBar() {
 
 function updateSpellAoeBar() {
   const bar = document.getElementById('spell-aoe-bar');
-  if (!activeAoeAim) {
-    if (bar) {
+  if (!activeAoeAim || !activeAoeAim.locked) {
+    if (bar && !bar.classList.contains('hidden')) {
       bar.classList.add('hidden');
       bar.innerHTML = '';
     }
@@ -1071,16 +1071,14 @@ function updateSpellAoeBar() {
   activeAoeAim.visibleHits = hits;
 
   const elem = activeAoeAim.spec.element;
+  const isSelfCircle = activeAoeAim.spec.origin === 'self' && activeAoeAim.spec.shape === 'circle';
   const canRotate =
     (activeAoeAim.spec.shape === 'line' || activeAoeAim.spec.shape === 'cube') &&
     activeAoeAim.spec.origin === 'point';
 
-  const hintTxt =
-    activeAoeAim.spec.origin === 'self' && activeAoeAim.spec.shape === 'circle'
-      ? 'Centrada no conjurador'
-      : activeAoeAim.spec.origin === 'point'
-      ? 'Toque ou arraste no mapa para posicionar'
-      : 'Toque ou arraste no mapa para girar a direção';
+  const hintTxt = isSelfCircle
+    ? 'Centrada no conjurador'
+    : 'Área fixada (clique no mapa para ajustar)';
 
   const targetSummary =
     hits.length === 0
@@ -1103,6 +1101,9 @@ function updateSpellAoeBar() {
       (canRotate
         ? '<button type="button" class="btn btn-secondary btn-sm" id="aoe-btn-rot" title="Girar área em 15°">↻ 15°</button>'
         : '') +
+      (!isSelfCircle
+        ? '<button type="button" class="btn btn-secondary btn-sm" id="aoe-btn-reaim" title="Soltar mira para posicionar de novo">Reposicionar</button>'
+        : '') +
       '<button type="button" class="btn btn-primary btn-sm" id="aoe-btn-cast">' +
         SVG_CAST + '<span>Lançar Magia</span>' +
       '</button>' +
@@ -1116,6 +1117,17 @@ function updateSpellAoeBar() {
     rotBtn.onclick = () => {
       if (!activeAoeAim) return;
       activeAoeAim.geom.angle = (activeAoeAim.geom.angle + Math.PI / 12) % (Math.PI * 2);
+      updateSpellAoeBar();
+      activeAoeAim.board?.requestRender();
+    };
+  }
+
+  const reaimBtn = el.querySelector('#aoe-btn-reaim');
+  if (reaimBtn) {
+    reaimBtn.onclick = () => {
+      if (!activeAoeAim) return;
+      activeAoeAim.locked = false;
+      activeAoeAim.board?.canvas?.classList.add('placing-pin');
       updateSpellAoeBar();
       activeAoeAim.board?.requestRender();
     };
@@ -1256,8 +1268,9 @@ export function startSpellAreaTargeting({
   const catEl = document.getElementById('spell-catalog-popup');
   if (catEl && !catEl.classList.contains('hidden')) catEl.classList.add('minimized');
 
+    const isSelfCircle = areaSpec.origin === 'self' && areaSpec.shape === 'circle';
   b.setPlacementMode?.(null);
-  b.canvas.classList.add('placing-pin');
+  b.canvas.classList.toggle('placing-pin', !isSelfCircle);
 
   activeAoeAim = {
     spell,
@@ -1271,6 +1284,7 @@ export function startSpellAreaTargeting({
     spendSlot,
     onSlotSpent,
     pointerId: null,
+    locked: isSelfCircle,
     geom: { x: initX, y: initY, angle: initAngle },
     visibleHits: []
   };
@@ -1278,10 +1292,12 @@ export function startSpellAreaTargeting({
   ensureAoeKeyBound();
   updateSpellAoeBar();
   b.requestRender();
-  showToast('Posicione a área de "' + spell.name + '" no mapa e clique em Lançar Magia.');
+  showToast(
+    isSelfCircle
+      ? 'Área de "' + spell.name + '" pronta — clique em Lançar Magia.'
+      : 'Clique no mapa para fixar a área de "' + spell.name + '" (Esc cancela).'
+  );
   return true;
-}
-
 function updateAoeAimFromWorld(worldPos) {
   if (!activeAoeAim || !worldPos) return;
   const scene = getSceneById(activeAoeAim.sceneId) || getActiveScene();
@@ -1358,6 +1374,7 @@ function confirmSpellAreaCast() {
 
 export function handleSpellAoePointerDown(e, worldPos, board) {
   if (!activeAoeAim) return false;
+  if (e.pointerType === 'mouse' && e.button !== 0) return false;
   if (board?.activePointers && board.activePointers.size > 0) return false;
   const scene = getActiveScene();
   if (!scene || activeAoeAim.sceneId !== scene.id) {
@@ -1376,8 +1393,8 @@ export function handleSpellAoePointerMove(e, worldPos, _board) {
     updateAoeAimFromWorld(worldPos);
     return true;
   }
-  // No mouse sem clicar, acompanha suavemente se for cone/linha/esfera
-  if (e.pointerType === 'mouse' && activeAoeAim.pointerId === null) {
+  // Acompanha o mouse apenas enquanto a área ainda não foi fixada no mapa
+  if (!activeAoeAim.locked && e.pointerType === 'mouse' && activeAoeAim.pointerId === null) {
     updateAoeAimFromWorld(worldPos);
   }
   return false;
@@ -1388,7 +1405,11 @@ export function handleSpellAoePointerUp(e, worldPos, board) {
   if (activeAoeAim.pointerId !== e.pointerId) return false;
   updateAoeAimFromWorld(worldPos);
   activeAoeAim.pointerId = null;
+  activeAoeAim.locked = true;
+  board?.canvas?.classList.remove('placing-pin');
   board?.canvas?.releasePointerCapture?.(e.pointerId);
+  updateSpellAoeBar();
+  board?.requestRender();
   return true;
 }
 
