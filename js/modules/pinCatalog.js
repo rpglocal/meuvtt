@@ -26,6 +26,7 @@ const CATEGORY_META = {
   local:    { label: 'Locais',    short: 'Local',  color: '#7c9cff' },
   npc:      { label: 'NPCs',      short: 'NPC',    color: '#ef4444' },
   document: { label: 'Docs',      short: 'Doc',    color: '#d4a64f' },
+  item:     { label: 'Itens',     short: 'Item',   color: '#f59e0b' },
   player:   { label: 'Jogadores', short: 'Jogad.', color: '#38bdf8' }
 };
 
@@ -56,6 +57,13 @@ function escHtml(str) {
 function getTemplatePreviewMediaId(tpl) {
   const d = tpl?.data;
   if (!d) return null;
+  if (tpl.category === 'item') {
+    if (d.imageId) return d.imageId;
+    if (Array.isArray(d.items) && d.items.length === 1 && d.items[0]?.imageId) {
+      return d.items[0].imageId;
+    }
+    return null;
+  }
   return (
     d.dialogueImageId ||
     d.sprites?.front ||
@@ -75,6 +83,24 @@ function getTemplateSummary(tpl) {
     else if (d.roleTag === 'npc') parts.push('Aliado/NPC');
     else if (d.roleTag === 'enemy') parts.push('Inimigo');
     return parts.join(' • ');
+  }
+  if (tpl.category === 'item') {
+    const itemsArr = Array.isArray(d.items) ? d.items : [];
+    const parts = [];
+    if (itemsArr.length === 1) {
+      const q = Math.max(1, Number(itemsArr[0].qty) || 1);
+      parts.push((q > 1 ? q + '× ' : '') + (itemsArr[0].name || 'Item'));
+    } else if (itemsArr.length > 1) {
+      parts.push(itemsArr.length + ' itens');
+    }
+    const coinDefs = [['pp', 'PL'], ['gp', 'PO'], ['ep', 'PE'], ['sp', 'PP'], ['cp', 'PC']];
+    const coinsTxt = coinDefs
+      .filter(([k]) => (Number(d.coins?.[k]) || 0) > 0)
+      .map(([k, lbl]) => Number(d.coins[k]) + ' ' + lbl)
+      .join(' ');
+    if (coinsTxt) parts.push(coinsTxt);
+    if (d.password) parts.push('🔒 Senha');
+    return parts.join(' • ') || (d.description?.trim()?.slice(0, 48) || 'Baú / Loot vazio');
   }
   if (tpl.category === 'document') {
     return d.description?.trim()
@@ -734,6 +760,7 @@ export function openPinCatalogModal({
                 '<option value="npc"' + (defCat === 'npc' ? ' selected' : '') + '>NPC / Inimigo</option>' +
                 '<option value="local"' + (defCat === 'local' ? ' selected' : '') + '>Pin Local</option>' +
                 '<option value="document"' + (defCat === 'document' ? ' selected' : '') + '>Documento</option>' +
+                '<option value="item"' + (defCat === 'item' ? ' selected' : '') + '>Pin Itens (Baú / Loot)</option>' +
                 '<option value="player"' + (defCat === 'player' ? ' selected' : '') + '>Jogador</option>' +
               '</select>' +
             '</label>' +
@@ -771,6 +798,20 @@ export function openPinCatalogModal({
               '</select>' +
             '</label>' +
           '</div>' +
+                    '<div class="pcat-create-stats-row" id="pcat-cr-item-row" style="display:none;">' +
+            '<label class="field" style="grid-column:span 2;">' +
+              '<span>Itens rápidos (separados por vírgula)</span>' +
+              '<input class="modal-input" id="pcat-cr-items" type="text" placeholder="Ex.: Poção de Cura, Chave de Bronze" />' +
+            '</label>' +
+            '<label class="field">' +
+              '<span>Ouro (PO)</span>' +
+              '<input class="modal-input" id="pcat-cr-gp" type="number" min="0" value="0" />' +
+            '</label>' +
+            '<label class="field">' +
+              '<span>Senha (opc.)</span>' +
+              '<input class="modal-input" id="pcat-cr-pass" type="text" maxlength="20" placeholder="Livre" />' +
+            '</label>' +
+          '</div>' +
           '<div class="pcat-inline-row">' +
             '<input class="modal-input" id="pcat-cr-desc" type="text" placeholder="Descrição ou notas breves (opcional)..." style="flex:1;" />' +
             '<button type="button" class="btn btn-primary btn-sm" id="pcat-cr-save">Salvar Molde</button>' +
@@ -781,12 +822,14 @@ export function openPinCatalogModal({
       const colorInp = document.getElementById('pcat-cr-color');
       const statsRow = document.getElementById('pcat-cr-stats-row');
       const roleWrap = document.getElementById('pcat-cr-role-wrap');
+      const itemRow = document.getElementById('pcat-cr-item-row');
 
       const syncCatFields = () => {
         const c = catSel.value;
         const isChar = c === 'npc' || c === 'player';
         statsRow.style.display = isChar ? '' : 'none';
         roleWrap.style.display = c === 'npc' ? '' : 'none';
+        itemRow.style.display = c === 'item' ? '' : 'none';
         colorInp.value = CATEGORY_META[c]?.color || '#d4a64f';
       };
       catSel.onchange = syncCatFields;
@@ -818,7 +861,7 @@ export function openPinCatalogModal({
           name: nm,
           color: colorInp.value,
           description: desc,
-          iconId: getDefaultIconForPin({ type: c, roleTag })
+          iconId: c === 'item' ? 'backpack' : getDefaultIconForPin({ type: c, roleTag })
         };
         if (c === 'npc' || c === 'player') {
           basePin.hp = hp;
@@ -826,6 +869,26 @@ export function openPinCatalogModal({
           basePin.ac = ac;
           basePin.sizeKey = sizeKey;
           basePin.roleTag = roleTag;
+        } else if (c === 'item') {
+          const rawItems = document.getElementById('pcat-cr-items').value || '';
+          const parsedItems = rawItems
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((itemName, idx) => ({
+              id: 'item_' + Date.now() + '_' + idx + '_' + Math.random().toString(36).slice(2, 5),
+              name: itemName,
+              category: 'gear',
+              slotType: 'bag',
+              qty: 1,
+              weight: 0,
+              equipped: false
+            }));
+          const gp = Math.max(0, Number(document.getElementById('pcat-cr-gp').value) || 0);
+          basePin.items = parsedItems;
+          basePin.coins = { cp: 0, sp: 0, ep: 0, gp, pp: 0 };
+          basePin.password = (document.getElementById('pcat-cr-pass').value || '').trim();
+          basePin.removeWhenEmpty = true;
         }
 
         addPinCatalogTemplate({ pin: basePin, category: c, albumId: albId });
@@ -853,11 +916,15 @@ export function openPinCatalogModal({
 
       const albName = tpl.albumId ? albumById.get(tpl.albumId)?.name || '' : '';
       const catLbl = CATEGORY_META[tpl.category]?.label || '';
+      const nestedItemNames = Array.isArray(tpl.data?.items)
+        ? tpl.data.items.map((it) => it?.name).filter(Boolean).join(' ')
+        : '';
       const hay = [
         tpl.name,
         tpl.data?.description,
         tpl.data?.sheet?.className,
         tpl.data?.sheet?.race,
+        nestedItemNames,
         catLbl,
         albName
       ]
@@ -889,7 +956,9 @@ export function openPinCatalogModal({
       const alb = tpl.albumId ? albumById.get(tpl.albumId) : null;
       const catShort = CATEGORY_META[tpl.category]?.short || 'Pin';
       const summary = getTemplateSummary(tpl);
-      const iconId = tpl.data?.iconId || getDefaultIconForPin(tpl.data || { type: tpl.category });
+      const iconId =
+        tpl.data?.iconId ||
+        (tpl.category === 'item' ? 'backpack' : getDefaultIconForPin(tpl.data || { type: tpl.category }));
 
       const moveOptions =
         '<option value="">Sem Álbum</option>' +
