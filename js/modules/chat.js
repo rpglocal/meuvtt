@@ -73,9 +73,10 @@ function doubleDiceInFormula(rawExpr) {
 /**
  * Parser e avaliador de qualquer fórmula de dados (ex.: 2d6+1d4-1, 4d6kh3, 1d100+10).
  */
-export function evaluateDiceFormula(rawExpr) {
+export function evaluateDiceFormula(rawExpr, { critMin = 20 } = {}) {
   const clean = String(rawExpr || '').replace(/\s+/g, '').replace(/−/g, '-');
   if (!clean) return null;
+  const safeCritMin = Math.max(2, Math.min(20, Math.floor(Number(critMin) || 20)));
 
   const tokenRegex = /([+-]?)(\d*d\d+(?:k[hl]\d+)?|\d+)/gi;
   let match;
@@ -117,17 +118,17 @@ export function evaluateDiceFormula(rawExpr) {
       }
 
       let subtotal = 0;
-      rolls.forEach((r) => {
+            rolls.forEach((r) => {
         if (r.kept) {
           subtotal += r.val;
-          if (sides === 20 && r.val === 20) hasCrit = true;
+          if (sides === 20 && r.val >= safeCritMin) hasCrit = true;
           if (sides === 20 && r.val === 1) hasFumble = true;
         }
         visualDice.push({
           sides,
           value: r.val,
           kept: r.kept,
-          crit: r.kept && r.val === sides && sides >= 4,
+          crit: r.kept && (sides === 20 ? r.val >= safeCritMin : (r.val === sides && sides >= 4)),
           fumble: r.kept && r.val === 1 && sides >= 4
         });
       });
@@ -1012,9 +1013,10 @@ function showGmDamageApprovalCard(entry) {
     ' • ' +
     (isAuto && sugDmg !== base ? base + ' → ' + sugDmg : base) +
     dmgTypeTxt;
-  card.querySelector('.gm-dmg-meta').textContent = ar.autoHit
+    card.querySelector('.gm-dmg-meta').textContent = ar.autoHit
     ? 'Acerto Automático (' + (entry.label || 'Magia') + ')'
-    : 'Ataque ' + (entry.total ?? 0) + ' vs CA ' + ar.targetAc + (ar.isCrit ? ' (20 Natural)' : '');
+    : 'Ataque ' + (entry.total ?? 0) + ' vs CA ' + ar.targetAc +
+      (ar.isCrit ? (ar.critMin && ar.critMin < 20 ? ' (Crítico ' + ar.critMin + '–20)' : ' (20 Natural)') : '');
 
   card.querySelectorAll('button[data-dec]').forEach((btn) => {
     btn.onclick = (e) => {
@@ -1476,8 +1478,9 @@ function syncGmSecretControls() {
   syncPendingApprovalCards();
   renderChatFeed();
 }
-function buildRollBreakdownHtml(terms = []) {
+function buildRollBreakdownHtml(terms = [], critMin = 20) {
   if (!terms.length) return '';
+  const safeCritMin = Math.max(2, Math.min(20, Math.floor(Number(critMin) || 20)));
   return terms
     .map((t, idx) => {
       const prefix = idx === 0 ? (t.sign < 0 ? '-' : '') : t.sign < 0 ? ' - ' : ' + ';
@@ -1487,7 +1490,7 @@ function buildRollBreakdownHtml(terms = []) {
       const list = Array.isArray(t.rolls) ? t.rolls : [];
       const chips = list
         .map((r) => {
-          const isCrit = r.kept && r.val === t.sides && t.sides >= 4;
+          const isCrit = r.kept && (t.sides === 20 ? r.val >= safeCritMin : (r.val === t.sides && t.sides >= 4));
           const isFumble = r.kept && r.val === 1 && t.sides >= 4;
           const cls =
             'roll-die-chip' +
@@ -1579,7 +1582,7 @@ function renderChatFeed() {
 
         const breakdown = document.createElement('div');
         breakdown.className = 'chat-roll-breakdown';
-        breakdown.innerHTML = buildRollBreakdownHtml(entry.terms || []);
+        breakdown.innerHTML = buildRollBreakdownHtml(entry.terms || [], entry.critMin || 20);
 
         const totalBox = document.createElement('div');
         totalBox.className =
@@ -1595,8 +1598,9 @@ function renderChatFeed() {
         if (entry.hasCrit || entry.hasFumble) {
           const badge = document.createElement('div');
           badge.className = 'chat-roll-callout ' + (entry.hasCrit ? 'crit' : 'fumble');
+          const cMin = Number(entry.critMin) || 20;
           badge.textContent = entry.hasCrit
-            ? 'ACERTO CRÍTICO (20 NATURAL)'
+            ? (cMin < 20 ? 'ACERTO CRÍTICO (CAMPEÃO ' + cMin + '–20)' : 'ACERTO CRÍTICO (20 NATURAL)')
             : 'FALHA CRÍTICA (1 NATURAL)';
           body.appendChild(badge);
         }
@@ -2256,12 +2260,14 @@ export function rollMacroToChat(
     damageType = '',
     description = '',
     metaText = '',
-    saveChallenge = null
+    saveChallenge = null,
+    critMin = 20
   } = {}
 ) {
   if (!macro) return null;
   const sp = speaker ? { name: speaker, color: color || '#2563eb' } : getDefaultSpeaker();
-  const mainRes = macro.formula ? evaluateDiceFormula(macro.formula) : null;
+  const safeCritMin = Math.max(2, Math.min(20, Math.floor(Number(critMin) || 20)));
+  const mainRes = macro.formula ? evaluateDiceFormula(macro.formula, { critMin: safeCritMin }) : null;
 
   const isD20Attack = Boolean(
     mainRes && Array.isArray(mainRes.terms) && mainRes.terms.some((t) => t.kind === 'dice' && t.sides === 20)
@@ -2318,6 +2324,7 @@ export function rollMacroToChat(
         targetAc,
         hit,
         isCrit,
+        critMin: safeCritMin,
         isFumble,
         damageAmount: dmgVal,
         damageType: parsedDmg.damageType || '',
@@ -2385,6 +2392,7 @@ export function rollMacroToChat(
     visualDice: visual,
     hasCrit: primary.hasCrit,
     hasFumble: primary.hasFumble,
+    critMin: safeCritMin,
     damageResult: secondaryDmg,
     damageText: !secondaryDmg && mainRes && parsedDmg.note ? parsedDmg.note : '',
     attackResolution,
