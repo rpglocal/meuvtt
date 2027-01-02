@@ -21,7 +21,10 @@ import {
   getPinCombatIndex,
   normalizeSceneLighting,
   updateDroppedLight,
-  removeDroppedLight
+  removeDroppedLight,
+  addSpellZone,
+  removeSpellZone,
+  removeConcentrationZonesForCaster
 } from '../core/state.js';
 import { getMediaRecord, saveMediaRecord } from '../core/storage.js';
 import { showToast } from './ui.js';
@@ -113,6 +116,7 @@ function buildSanitizedProjectForPlayers() {
   const raw = JSON.parse(JSON.stringify(getSerializableProject()));
   raw.scenes = (raw.scenes || []).map((scene) => ({
     ...scene,
+    spellZones: (scene.spellZones || []).filter((z) => !z.secret),
     pins: (scene.pins || [])
       .filter((pin) => !(canPinBeHidden(pin) && pin.hidden))
       .map((pin) => {
@@ -1124,7 +1128,30 @@ function handleHostIncoming(conn, msg) {
     return;
   }
 
-    if (msg.type === 'SPELL_AOE_CAST' && msg.sceneId && msg.spec && msg.geom) {
+      if (msg.type === 'GUEST_SPELL_ZONE' && msg.sceneId && msg.action) {
+    const sc = getSceneById(msg.sceneId);
+    if (!sc) return;
+    net.isApplyingRemote = true;
+    try {
+      if (msg.action === 'add' && msg.zone?.id) {
+        if (msg.replaceConcentrationFor) {
+          removeConcentrationZonesForCaster(sc.id, msg.replaceConcentrationFor);
+        }
+        addSpellZone(sc.id, { ...msg.zone, secret: false });
+      } else if (msg.action === 'remove' && msg.zoneId) {
+        removeSpellZone(sc.id, msg.zoneId);
+      }
+    } finally {
+      net.isApplyingRemote = false;
+    }
+    window.dispatchEvent(new CustomEvent('vtt:force-save'));
+    window.dispatchEvent(new CustomEvent('vtt:remote-sync'));
+    scheduleHostStateBroadcast();
+    if (net.board) net.board.requestRender();
+    return;
+  }
+
+  if (msg.type === 'SPELL_AOE_CAST' && msg.sceneId && msg.spec && msg.geom) {
     window.dispatchEvent(new CustomEvent('vtt:remote-spell-aoe-fx', { detail: msg }));
     broadcastFromHost({ type: 'SPELL_AOE_FX', ...msg }, senderId);
 
@@ -2514,7 +2541,7 @@ export function initMultiplayer(board) {
     });
   });
 
-    // Pulso visual e checagem de área de Magias em Área (Jogador <-> Mestre)
+      // Pulso visual e checagem de área de Magias em Área (Jogador <-> Mestre)
   window.addEventListener('vtt:spell-aoe-cast', (ev) => {
     if (net.status !== 'online') return;
     const d = ev.detail || {};
@@ -2524,6 +2551,21 @@ export function initMultiplayer(board) {
     } else if (net.mode === 'host' && !d.secret) {
       broadcastFromHost({ type: 'SPELL_AOE_FX', ...d });
     }
+  });
+
+  // Zonas persistentes criadas ou dissipadas pelo jogador
+  window.addEventListener('vtt:spell-zone-sync', (ev) => {
+    if (net.status !== 'online' || net.mode !== 'guest' || !net.hostConn?.open) return;
+    const d = ev.detail || {};
+    if (!d.sceneId || !d.action) return;
+    safeSend(net.hostConn, {
+      type: 'GUEST_SPELL_ZONE',
+      action: d.action,
+      sceneId: d.sceneId,
+      zone: d.zone || null,
+      zoneId: d.zoneId || null,
+      replaceConcentrationFor: d.replaceConcentrationFor || null
+    });
   });
 
   // Convites ?room= agora são preenchidos direto na Dashboard inicial
