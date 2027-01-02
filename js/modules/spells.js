@@ -1297,7 +1297,9 @@ export function startSpellAreaTargeting({
       ? 'Área de "' + spell.name + '" pronta — clique em Lançar Magia.'
       : 'Clique no mapa para fixar a área de "' + spell.name + '" (Esc cancela).'
   );
-  return true;
+    return true;
+}
+
 function updateAoeAimFromWorld(worldPos) {
   if (!activeAoeAim || !worldPos) return;
   const scene = getSceneById(activeAoeAim.sceneId) || getActiveScene();
