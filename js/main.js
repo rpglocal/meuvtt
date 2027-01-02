@@ -24,6 +24,7 @@ import { initUI, showToast } from './modules/ui.js';
 import { openPinViewer, openPinEditor } from './modules/pins.js';
 import { openNpcViewer, openNpcEditor } from './modules/npcs.js';
 import { openDocumentViewer, openDocumentEditor } from './modules/documents.js';
+import { openItemPinViewer, openItemPinEditor } from './modules/items.js';
 import { openPlayerHub, openPlayerEditor, openPlayerJoinModal } from './modules/players.js';
 import { initDashboard, openDashboard } from './modules/dashboard.js';
 import { handleCatalogPlacement } from './modules/pinCatalog.js';
@@ -65,6 +66,8 @@ async function bootstrap() {
         openPlayerEditor({ mode: 'create', sceneId: scene.id, position: worldPos, board });
       } else if (mode === 'npc') {
         openNpcEditor({ mode: 'create', sceneId: scene.id, position: worldPos, board });
+      } else if (mode === 'item') {
+        openItemPinEditor({ mode: 'create', sceneId: scene.id, position: worldPos, board });
       } else if (mode === 'document') {
         openDocumentEditor({ mode: 'create', sceneId: scene.id, position: worldPos, board });
       } else {
@@ -79,6 +82,8 @@ async function bootstrap() {
           openPlayerHub({ pin, sceneId: scene.id, board });
         } else if (pin.type === 'npc') {
           openNpcViewer({ pin, sceneId: scene.id, board });
+        } else if (pin.type === 'item') {
+          openItemPinViewer({ pin, sceneId: scene.id, board });
         } else if (pin.type === 'document') {
           openDocumentViewer({ pin, sceneId: scene.id, board });
         } else {
