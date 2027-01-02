@@ -634,12 +634,34 @@ function fmtSigned(n) {
   return n >= 0 ? '+' + n : String(n);
 }
 
+function isWeaponForClassBonuses(item) {
+  if (!item) return false;
+  if (item.category === 'weapon') return true;
+  const text = (String(item.name || '') + ' ' + String(item.props || '')).toLowerCase();
+  return Boolean(item.slotType === 'hand' && item.damage && /bord[ãa]o|cajado/.test(text));
+}
+
+function isRangedWeaponItem(item) {
+  if (!isWeaponForClassBonuses(item)) return false;
+  const sub = String(item.subcat || '').toLowerCase();
+  if (sub.includes('distância') || sub.includes('distancia')) return true;
+  if (sub.includes('corpo-a-corpo') || sub.includes('corpo a corpo')) return false;
+  const text = (String(item.name || '') + ' ' + String(item.props || '')).toLowerCase();
+  return /\bmuni[çc][ãa]o\b|\barco\b|\bbesta\b|\bfunda\b|\bzarabatana\b|\bdardo\b|dist[âa]ncia/.test(text);
+}
+
+function isMeleeWeaponItem(item) {
+  if (!isWeaponForClassBonuses(item)) return false;
+  return !isRangedWeaponItem(item);
+}
+
 export function computeItemAttackStats(item, pin) {
   const sheet = pin.sheet || {};
   const ab = sheet.abilities || {};
   const strMod = calcMod(ab.str ?? 10);
   const dexMod = calcMod(ab.dex ?? 10);
-  const pb = calcProfBonus(sheet.level || 1);
+  const lv = Math.max(1, Math.min(20, Math.floor(Number(sheet.level) || 1)));
+  const pb = calcProfBonus(lv);
   const magicBonus = Number(item.attackBonus) || 0;
   const abKey = item.attackAbility || (item.category === 'weapon' ? 'str' : 'none');
 
@@ -649,7 +671,8 @@ export function computeItemAttackStats(item, pin) {
       attackFormula: '',
       damageFormula: (item.damage || '').trim(),
       damageLabel: [item.damage, item.damageType].filter(Boolean).join(' '),
-      summary: [item.damage, item.damageType].filter(Boolean).join(' ')
+      summary: [item.damage, item.damageType].filter(Boolean).join(' '),
+      activeBonuses: []
     };
   }
 
@@ -676,14 +699,54 @@ export function computeItemAttackStats(item, pin) {
     abTag = abKey.toUpperCase();
   }
 
+  // Bônus automáticos de Classe/Subclasse (D&D 5e 2014)
+  const cf = sheet.classFeatures || {};
+  const styles = Array.isArray(cf.selections?.fightingStyle) ? cf.selections.fightingStyle : [];
+  const isRanged = isRangedWeaponItem(item);
+  const isMelee = isMeleeWeaponItem(item);
+
+  let extraHit = 0;
+  let extraDmg = 0;
+  const activeBonuses = [];
+
+  // 1. Estilo de Luta: Arquearia (+2 ataque com armas à distância)
+  if (styles.includes('archery') && isRanged) {
+    extraHit += 2;
+    activeBonuses.push('Arquearia +2 Atq');
+  }
+
+  // 2. Estilo de Luta: Duelismo (+2 dano em arma corpo a corpo de 1 mão, sem outra arma na outra mão)
+  if (styles.includes('dueling') && isMelee && getItemHands(item) === 1) {
+    const eq = pin.equipment && typeof pin.equipment === 'object' ? pin.equipment : {};
+    const bagItems = Array.isArray(pin.bag?.items) ? pin.bag.items : [];
+    const inRight = eq.rightHand === item.id;
+    const inLeft = eq.leftHand === item.id;
+    const inBothHands = inRight && inLeft;
+    const otherHandId = inRight ? eq.leftHand : inLeft ? eq.rightHand : null;
+    const otherHandItem = otherHandId ? bagItems.find((x) => x.id === otherHandId) : null;
+    const otherHandHasWeapon = Boolean(otherHandItem && isWeaponForClassBonuses(otherHandItem));
+
+    if (!inBothHands && !otherHandHasWeapon) {
+      extraDmg += 2;
+      activeBonuses.push('Duelismo +2');
+    }
+  }
+
+  // 3. Bárbaro Em Fúria (+2 / +3 / +4 dano em ataques corpo a corpo usando FOR)
+  if (sheet.classId === 'barbarian' && Boolean(cf.flags?.raging) && isMelee && usedAbility === 'str') {
+    const rageDmg = lv >= 16 ? 4 : lv >= 9 ? 3 : 2;
+    extraDmg += rageDmg;
+    activeBonuses.push('Fúria +' + rageDmg);
+  }
+
   const profAdd = item.proficient !== false ? pb : 0;
-  const toHit = usedMod + profAdd + magicBonus;
+  const toHit = usedMod + profAdd + magicBonus + extraHit;
   const attackFormula = '1d20' + (toHit === 0 ? '' : fmtSigned(toHit));
 
   let damageFormula = '';
   const rawDmg = (item.damage || '').trim();
   if (rawDmg) {
-    const dmgMod = usedMod + magicBonus;
+    const dmgMod = usedMod + magicBonus + extraDmg;
     if (/^\d+$/.test(rawDmg)) {
       damageFormula = String(Math.max(1, Number(rawDmg) + dmgMod));
     } else {
@@ -703,6 +766,7 @@ export function computeItemAttackStats(item, pin) {
     attackFormula,
     damageFormula,
     damageLabel: dmgPart,
+    activeBonuses,
     summary: attackFormula + (dmgPart ? ' • ' + dmgPart : '')
   };
 }
@@ -855,7 +919,8 @@ export function triggerEquippedItemAttack(pin, item, opts = {}) {
   const stats = computeItemAttackStats(item, pin);
   const loc = getItemEquippedLocationLabel(pin, item.id);
   const slotTag = loc ? ' [' + loc + ']' : ' [Equipado]';
-  let label = item.name + slotTag;
+  const bonusTag = stats.activeBonuses?.length ? ' (' + stats.activeBonuses.join(', ') + ')' : '';
+  let label = item.name + slotTag + bonusTag;
 
     const isSecret = Boolean(opts.secret);
 
@@ -1132,6 +1197,7 @@ export function drawEquippedWeaponOrbs(ctx, scene, zoom, role, onMediaLoaded) {
           tooltipText:
             wep.name +
             (stats.summary ? ' • ' + stats.summary : '') +
+            (stats.activeBonuses?.length ? ' (' + stats.activeBonuses.join(', ') + ')' : '') +
             (mods.hasAutoDis ? ' [DESV]' : '')
         };
       }
