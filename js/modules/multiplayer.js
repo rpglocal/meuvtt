@@ -26,6 +26,7 @@ import {
 import { getMediaRecord, saveMediaRecord } from '../core/storage.js';
 import { showToast } from './ui.js';
 import { getUiIcon } from './icons.js';
+import { findTokensInSpellArea } from './spells.js';
 
 const PEER_PREFIX = 'vttmod-room-';
 
@@ -1123,6 +1124,24 @@ function handleHostIncoming(conn, msg) {
     return;
   }
 
+    if (msg.type === 'SPELL_AOE_CAST' && msg.sceneId && msg.spec && msg.geom) {
+    window.dispatchEvent(new CustomEvent('vtt:remote-spell-aoe-fx', { detail: msg }));
+    broadcastFromHost({ type: 'SPELL_AOE_FX', ...msg }, senderId);
+
+    // Anti-spoiler: verifica no Mestre se algum NPC oculto estava dentro da área lançada
+    const sc = getSceneById(msg.sceneId);
+    if (sc) {
+      const allHits = findTokensInSpellArea(sc, msg.spec, msg.geom, msg.casterPinId || null, 'all');
+      const hiddenHits = allHits.filter((p) => canPinBeHidden(p) && p.hidden);
+      if (hiddenHits.length > 0) {
+        const names = hiddenHits.map((p) => p.name || 'Oculto').join(', ');
+        const dmgInfo = msg.damageTotal > 0 ? ` (${msg.damageTotal} ${msg.damageType || ''})` : '';
+        showToast(`⚠ Oculto atingido por ${msg.spellName || 'magia'}: ${names}${dmgInfo}`);
+      }
+    }
+    return;
+  }
+
   if (msg.type === 'CHAT_RESOLVE' && msg.entryId) {
     window.dispatchEvent(new CustomEvent('vtt:chat-resolve-incoming', { detail: msg }));
     broadcastFromHost(msg, senderId);
@@ -1498,6 +1517,11 @@ async function handleGuestIncoming(msg) {
     if (msg.target) state.targets[msg.sourceKey] = msg.target;
     else delete state.targets[msg.sourceKey];
     if (net.board) net.board.requestRender();
+    return;
+  }
+
+  if (msg.type === 'SPELL_AOE_FX' && msg.sceneId && msg.spec && msg.geom) {
+    window.dispatchEvent(new CustomEvent('vtt:remote-spell-aoe-fx', { detail: msg }));
     return;
   }
 
@@ -2253,13 +2277,30 @@ export function initMultiplayer(board) {
       return;
     }
 
-    // 2. Resolução de Cura / PV Temporários em Alvo Mirado
+        // 2. Resolução de Cura / PV Temporários em Alvo Mirado
     if (d.resolveKind === 'spellHeal' && d.spellHeal) {
       const packet = {
         type: 'CHAT_RESOLVE',
         entryId: d.entryId,
         resolveKind: 'spellHeal',
         spellHeal: d.spellHeal
+      };
+      if (net.mode === 'host') {
+        broadcastFromHost(packet);
+      } else if (net.mode === 'guest') {
+        safeSend(net.hostConn, packet);
+      }
+      return;
+    }
+
+    // 2.5. Resolução de alvo individual em Magia em Área
+    if (d.resolveKind === 'spellAoe' && d.targetPinId) {
+      const packet = {
+        type: 'CHAT_RESOLVE',
+        entryId: d.entryId,
+        resolveKind: 'spellAoe',
+        targetPinId: d.targetPinId,
+        targetPatch: d.targetPatch || {}
       };
       if (net.mode === 'host') {
         broadcastFromHost(packet);
@@ -2471,6 +2512,18 @@ export function initMultiplayer(board) {
       drop: d.drop || null,
       patch: d.patch || null
     });
+  });
+
+    // Pulso visual e checagem de área de Magias em Área (Jogador <-> Mestre)
+  window.addEventListener('vtt:spell-aoe-cast', (ev) => {
+    if (net.status !== 'online') return;
+    const d = ev.detail || {};
+    if (!d.sceneId || !d.spec || !d.geom) return;
+    if (net.mode === 'guest' && net.hostConn?.open) {
+      safeSend(net.hostConn, { type: 'SPELL_AOE_CAST', ...d });
+    } else if (net.mode === 'host' && !d.secret) {
+      broadcastFromHost({ type: 'SPELL_AOE_FX', ...d });
+    }
   });
 
   // Convites ?room= agora são preenchidos direto na Dashboard inicial
